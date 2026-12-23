@@ -120,7 +120,10 @@ On one Radeon AI PRO R9700 (32 GB), Arch Linux, kernel 7.3.9, linux-firmware 202
 | Random-size PyTorch sweep, 55,399 workloads | the same | 1,453 different hipBLASLt kernels, none from the hang-prone families |
 | Random-size hipBLASLt sweeps, 147,665 and 74,387 GEMMs | ROCm 10.2 (Arch), patched | about 2,000 different kernels, none from the hang-prone families, no errors |
 
-Before the patch, the same training job hung after 5 minutes to 2 hours, three times.
+Before the patch, the same training job hung after 5 minutes to 2 hours, three times. **Caveat:** those three hangs
+were on kernel 7.3.6, and the 24-hour patched run was on 7.3.9 (installed in between). Others still report the hang
+on 7.3.8, but on this PC the patch and the kernel update are not yet separated: a stock-table run on 7.3.9 is
+being done, and this line will say what it showed.
 
 Not tested here: LLM inference servers, image generation, other ROCm versions, RX 9070 / 9070 XT, and long runs on
 ROCm 10.2. If you try it, please open an issue with what you ran and whether it held, so this list can grow.
