@@ -1,0 +1,176 @@
+# gfx1201 hipBLASLt hang workaround (Radeon AI PRO R9700, RX 9070, RX 9070 XT)
+
+**Unofficial.** Not made or endorsed by AMD. It changes nothing in your ROCm or PyTorch install, and undoing it is
+unsetting one environment variable.
+
+## The problem
+
+On gfx1201 cards (Radeon AI PRO R9700, RX 9070, RX 9070 XT), long GPU compute jobs on Linux can hang the GPU. The
+program stops making progress, and after a while the kernel log shows lines like these:
+
+```
+amdgpu 0000:03:00.0: MES(0) failed to respond to msg=REMOVE_QUEUE
+amdgpu 0000:03:00.0: failed to remove queue from MES, doorbell=0x...
+amdgpu 0000:03:00.0: MES(0) failed to respond to msg=SUSPEND
+amdgpu 0000:03:00.0: failed to suspend all gangs
+amdgpu 0000:03:00.0: MES might be in unrecoverable state, issue a GPU reset
+amdgpu 0000:03:00.0: GPU mode1 reset
+amdgpu 0000:03:00.0: VRAM is lost due to GPU reset!
+```
+
+Public reports trace this to a few hipBLASLt GEMM kernel families that the library picks for gfx1201:
+
+| Kernel family | Upstream report |
+|---|---|
+| `MT128x128x32` | [ROCm/TheRock#9279](https://github.com/ROCm/TheRock/issues/9279) |
+| `MT32x32x128` | [ROCm/rocm-libraries#17314](https://github.com/ROCm/rocm-libraries/issues/17314) |
+| `MT16x32x256` | [ROCm/rocm-libraries#18224](https://github.com/ROCm/rocm-libraries/issues/18224) |
+
+They are still selected in the newest libraries checked here. Table entries that pick them:
+
+| Library | MT128x128x32 | MT32x32x128 | MT16x32x256 |
+|---|---|---|---|
+| hipBLASLt in the PyTorch 2.11 ROCm 7.2 wheel | 18,034 | 4,587 | 0 |
+| hipBLASLt from ROCm 10.2 (Arch Linux packages) | 139,175 | 8,145 | 3,959 |
+
+Anything that ends up in hipBLASLt can hit them: PyTorch (training and inference), and libraries that use rocBLAS,
+which hands many gfx1201 GEMMs to hipBLASLt.
+
+AMD's official workaround (`TORCH_BLAS_PREFER_HIPBLASLT=0` and `ROCBLAS_USE_HIPBLASLT=0`, so that rocBLAS's own
+kernels do the work) also stopped the hang in a 10-hour test here, but the same training job ran about **4× slower**.
+
+## What this does
+
+`hipblaslt_patch.py` makes a **copy** of hipBLASLt's gfx1201 kernel-selection tables in which no entry selects a
+kernel from those families. Each such entry is pointed at the nearest entry (by problem size) in the same table whose
+kernel accepts the same problems. Every other file is a symlink to your installed library. You then point hipBLASLt at
+the copy with `HIPBLASLT_TENSILE_LIBPATH`.
+
+The hang-prone kernels are still in the library; they just never get picked. The replacements are tuned kernels
+from the same tables, so speed stays close to stock hipBLASLt: our training job ran about 4× faster than on the
+rocBLAS route.
+
+## Use
+
+Needs Python 3.9+ with `numpy` and `msgpack` (`python3 -m pip install numpy msgpack`).
+
+```bash
+git clone https://github.com/Techlm77/gfx1201-hipblaslt-workaround
+cd gfx1201-hipblaslt-workaround
+
+# 1. Is your install affected? (reads the tables, changes nothing)
+python3 hipblaslt_patch.py --scan
+
+# 2. Make the patched copy (seconds; 10-130 MB of rewritten tables, the rest are symlinks)
+python3 hipblaslt_patch.py --out ~/hipblaslt-gfx1201-patched
+
+# 3. Use it: set this before starting your program (or put it in your launcher / shell profile)
+export HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched
+```
+
+Which library gets patched:
+
+- **PyTorch from pip** (ROCm wheels bundle their own hipBLASLt): run the script with the same Python that runs your
+  PyTorch, or pass `--stock .../site-packages/torch/lib/hipblaslt/library`.
+- **System ROCm** (`/opt/rocm`): found automatically when no PyTorch is installed, or pass
+  `--stock /opt/rocm/lib/hipblaslt/library`. Newer ROCm releases keep one folder per GPU and compress the tables
+  (`.dat.zlib`); the script handles both layouts.
+- **Containers**: add `--copy` to copy the unchanged files instead of symlinking them, then mount or bake the folder
+  in and set the variable inside the container.
+
+`HIPBLASLT_TENSILE_LIBPATH` is read once per process by hipBLASLt itself, so it works for any program on top of it.
+Programs that run with elevated rights (set-uid, file capabilities) ignore it, by hipBLASLt's own security rule.
+
+**After every ROCm or PyTorch update, rebuild the copy.** The patched tables must match the installed library:
+
+```bash
+python3 hipblaslt_patch.py --verify ~/hipblaslt-gfx1201-patched   # says REBUILD NEEDED when they no longer match
+```
+
+**Undo:** `unset HIPBLASLT_TENSILE_LIBPATH` (and delete the folder).
+
+## Check it with your own workload
+
+`check_kernels.sh` runs any command with the HIP runtime's kernel log on and lists the hipBLASLt kernels it launched:
+
+```bash
+export HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched
+./check_kernels.sh 120 -- python3 your_script.py --your-args
+```
+
+`PASS` means hipBLASLt ran and picked nothing from the hang-prone families. The log slows the program down a lot,
+so this is a check, not a way to run. Without the patch the same command shows whether your workload uses those
+kernels at all, but then it also runs them, so keep that run short.
+
+Two ready-made workloads are in `tools/`:
+
+- `tools/torch_sweep.py SECONDS`: PyTorch matrix work of random sizes (linear layers forward and backward, batched
+  matmuls; bf16, fp16, fp32).
+- `tools/gemm_sweep.cpp`: the same idea against the system ROCm's hipBLASLt, without PyTorch
+  (`hipcc -O2 -o gemm_sweep tools/gemm_sweep.cpp -lhipblaslt`, then `./gemm_sweep 60`).
+
+## What has been tested
+
+On one Radeon AI PRO R9700 (32 GB), Arch Linux, kernel 7.3.9, linux-firmware 20261124 (MES firmware 0x97):
+
+| Test | Library | Result |
+|---|---|---|
+| PyTorch bf16 training, one job, 24 hours | PyTorch 2.11.0+rocm7.2, patched | no hang, no amdgpu errors; about 4× the speed of the rocBLAS route |
+| A long PyTorch inference job (about 40 minutes of full GPU load) | the same | no hang |
+| Random-size PyTorch sweep, 55,399 workloads | the same | 1,453 different hipBLASLt kernels, none from the hang-prone families |
+| Random-size hipBLASLt sweeps, 147,665 and 74,387 GEMMs | ROCm 10.2 (Arch), patched | about 2,000 different kernels, none from the hang-prone families, no errors |
+
+Before the patch, the same training job hung after 5 minutes to 2 hours, three times.
+
+Not tested here: LLM inference servers, image generation, other ROCm versions, RX 9070 / 9070 XT, and long runs on
+ROCm 10.2. If you try it, please open an issue with what you ran and whether it held, so this list can grow.
+
+## Known limits
+
+- **One table entry has no safe replacement**, in both libraries: an FP8 × FP8 → BF8 GEMM with bias, near
+  M = 4096, N = 832, K = 4096. `--scan` and the build output name it; ordinary fp32 / fp16 / bf16 work is fully
+  covered.
+- **Only these three kernel families.** If a different kernel turns out to hang, this does not cover it.
+- **Only the default pick.** The patch changes which kernel hipBLASLt *selects* for a problem. Tools that time
+  many candidate kernels per size (hipBLASLt tuning tools, PyTorch's TunableOp) may still try the hang-prone
+  ones, so keep them off (`PYTORCH_TUNABLEOP_ENABLED=0`, the default) while using this.
+- **A separate bug the patch does not change:** on the PyTorch 2.11 / ROCm 7.2 library some stock "direct-to-VGPR"
+  kernels (`DTVA1` / `DTVB1` in the name), seen in fp16 weight-gradient GEMMs (a bf16 / fp32 run faulted the same
+  way), read slightly past the end of their input. When an input happens to end exactly at a GPU allocation edge, the program dies with
+  `Memory access fault by GPU node-1 ... Reason: Page not present or supervisor privilege` and a `[gfxhub] page fault`
+  in the kernel log. That is a crash, not a hang, and the stock tables pick the same kernels.
+
+## Host memory growth (a related, general tip)
+
+If a long job's process memory (not GPU memory) keeps growing for hours, check how many different matrix sizes it
+uses. hipBLASLt and rocBLAS keep a small amount of host memory (about 30 KB here) for each new GEMM shape they see.
+A program whose sizes change every step (variable-length batches, for example) keeps meeting new shapes. In our
+training job that added about 1.8 GB per hour.
+
+The fix is to round the changing dimensions to a few fixed sizes, for example padding the time dimension of each
+batch up to one of a handful of lengths:
+
+```python
+import math
+
+def bucket(n, per_octave=8, minimum=8):
+    """Round n up to one of `per_octave` steps per doubling (at least `minimum`)."""
+    step = max(minimum, 2 ** max(0, n.bit_length() - 1) // per_octave)
+    return math.ceil(n / step) * step
+
+# e.g. pad a batch of sequences to bucket(longest) instead of to longest
+```
+
+With 8 steps per doubling, the padding costs about 6 % on average. In our job it held the process memory flat for
+3 hours, where before it grew about 1.8 GB per hour, for about 5 % of speed.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `hipblaslt_patch.py` | builds, scans and verifies the patched copy |
+| `check_kernels.sh` | lists the hipBLASLt kernels any command launches |
+| `tools/torch_sweep.py` | random-size PyTorch GEMM workload |
+| `tools/gemm_sweep.cpp` | random-size hipBLASLt GEMM workload without PyTorch |
+
+MIT licence. Use at your own risk: this edits which kernel hipBLASLt chooses, not the kernels themselves.
