@@ -62,7 +62,34 @@ python3 check_wrong_results.py                                                  
 HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched python3 check_wrong_results.py          # patched
 ```
 
-**What we know about the cause so far** (details in
+**It depends strongly on the matrix size.** The high rate above needs this exact weight size (4096 × 5120) *and* an input
+length that keeps changing (95 to 103 rows): 31 of 6,066 products were wrong. With one fixed length it was 5 of 77,891.
+Neighbouring sizes with changing lengths gave 0 of 48,033 (3 seconds each), but an earlier 4096 × 4096 run had 1 wrong of
+24,111, and an earlier fixed-length run (4096 × 5120, 100 rows) hung the GPU: rarer is not the same as safe. A clean result for one workload says
+little about another, and the high rate above is a worst case, not what every program will see.
+
+### What about LLMs?
+
+Tested on the same card, PyTorch 2.11.0+rocm7.2, bf16, the same prompts repeated and compared bit for bit:
+
+| Model and tables | Passes | Changed | Prompt tokens/s | Generated tokens/s |
+|---|---|---|---|---|
+| Qwen3-8B, stock | 159 | 0 | 4,442 | 23.8 |
+| Qwen3-8B, patched | 135 | 0 | 3,763 | 23.9 |
+| Qwen3-14B, stock | 129, and 5,528 in a 10-minute run | 0 | 2,771 | 14.3 |
+| Qwen3-14B, patched | 111 | 0 | 2,364 | 14.8 |
+
+- On the stock tables both models ran the `MT128x128x32` kernel for most of their matrix products, and **no error or hang
+  was seen**. The runs were short, with one prompt at a time, so this does not show that LLM serving is safe: others
+  report hangs with vLLM.
+- **The patch has a cost:** prompt processing was about 15 % slower than stock with both models. Generation speed was
+  about the same.
+- **llama.cpp with quantised models did not use hipBLASLt at all** here (Qwen3-0.6B Q8_0 and Qwen3-8B Q4_K_M, ROCm
+  10.2), so this bug and this patch do not apply to those two. Unquantised (F16 / BF16) models were not tested.
+
+### What we know about the cause
+
+**So far** (details in
 [this comment](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8043889359)): it is sensitive to timing inside the
 kernel's main loop. All of these are test builds of that one kernel, on one card:
 
@@ -87,7 +114,7 @@ kernel accepts the same problems. Every other file is a symlink to your installe
 the copy with `HIPBLASLT_TENSILE_LIBPATH`.
 
 The hang-prone kernels are still in the library; they just never get picked. The replacements are tuned kernels
-from the same tables, so speed stays close to stock hipBLASLt: our training job ran about 4× faster than on the
+from the same tables. The cost against stock depends on the workload (about 15 % on LLM prompt processing, see above); our training job ran about 4× faster than on the
 rocBLAS route.
 
 ## Use
