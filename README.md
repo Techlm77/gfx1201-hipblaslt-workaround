@@ -120,13 +120,25 @@ On one Radeon AI PRO R9700 (32 GB), Arch Linux, kernel 7.3.9, linux-firmware 202
 | Random-size PyTorch sweep, 55,399 workloads | the same | 1,453 different hipBLASLt kernels, none from the hang-prone families |
 | Random-size hipBLASLt sweeps, 147,665 and 74,387 GEMMs | ROCm 10.2 (Arch), patched | about 2,000 different kernels, none from the hang-prone families, no errors |
 
-Before the patch, the same training job hung after 5 minutes to 2 hours, three times. **Caveat:** those three hangs
-were on kernel 7.3.6, and the 24-hour patched run was on 7.3.9 (installed in between). Others still report the hang
-on 7.3.8, but on this PC the patch and the kernel update are not yet separated: a stock-table run on 7.3.9 is
-being done, and this line will say what it showed.
+Before the patch, the same training job hung after 5 minutes to 2 hours, three times, on kernel 7.3.6.
+**Caveat:** on kernel 7.3.9 the same job has since run 9½ hours on the *stock* tables (2.5 h and 7 h) without a
+hang, with the display moved to the integrated GPU. At the earlier rate that would be unlikely by chance, so
+something changed with the kernel update or the display move, and on this PC this job no longer shows what the
+patch does. Others still report the hang on 7.3.8; see also the report from others below.
 
-Not tested here: LLM inference servers, image generation, other ROCm versions, RX 9070 / 9070 XT, and long runs on
-ROCm 10.2. If you try it, please open an issue with what you ran and whether it held, so this list can grow.
+Not tested here: image generation, other ROCm versions, RX 9070 / 9070 XT, and long runs on ROCm 10.2. If you try
+it, please open an issue with what you ran and whether it held, so this list can grow.
+
+### Reports from others
+
+- **LLM inference server, 3× RX 9070 XT (gfx1201)**, kernel 7.3.9, ROCm 10.2 plus a ROCm 7.x library bundle
+  ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8029849741)): no kernel from the three
+  families was launched, and there were 0 hangs through very long prompts and a request-cancellation soak, at about
+  1.8× the speed of their non-hipBLASLt fallback. **But** in two production rollouts, under real traffic, their
+  engine produced bursts of non-finite (NaN / inf) outputs, and they rolled back. The cause is not found: it did not
+  happen on a single test card, and their engine has open reports of its own about non-finite outputs on gfx1201.
+  If you serve models with this, check your outputs for non-finite values before you rely on it, and keep a way
+  back. (In the 24-hour patched training run here, every loss and gradient was finite.)
 
 ## Known limits
 
@@ -150,7 +162,9 @@ uses. hipBLASLt keeps host memory for every new GEMM problem it is asked about, 
 7.9 KB per problem with the hipBLASLt in the PyTorch ROCm 7.2 wheel and 18.3 KB with ROCm 10.2. Destroying the
 handle does not give it back. The memory sits in TensileLite's solution cache (`CachingLibrary`), which has no size
 limit; this is reported upstream with a small reproducer in
-[ROCm/rocm-libraries#18411](https://github.com/ROCm/rocm-libraries/issues/18411).
+[ROCm/rocm-libraries#18411](https://github.com/ROCm/rocm-libraries/issues/18411). Two fixes are proposed:
+[#18420](https://github.com/ROCm/rocm-libraries/pull/18420) stops each problem being stored twice (half the growth
+on ROCm 10.2), and [#18425](https://github.com/ROCm/rocm-libraries/pull/18425) puts a size limit on the cache.
 
 One framework-level shape can make several GEMM problems (the forward GEMM and the two backward GEMMs, for
 example), so the cost per shape can be higher: about 30 KB in our job. A program whose sizes change every step
