@@ -39,6 +39,32 @@ which hands many gfx1201 GEMMs to hipBLASLt.
 AMD's official workaround (`TORCH_BLAS_PREFER_HIPBLASLT=0` and `ROCBLAS_USE_HIPBLASLT=0`, so that rocBLAS's own
 kernels do the work) also stopped the hang in a 10-hour test here, but the same training job ran about **4× slower**.
 
+### Wrong results, not only hangs
+
+On the test card here, the `MT128x128x32` kernel from TheRock#9279 also **silently returns wrong results**, and does so
+long before it hangs. The same bf16 matrix product, on the same inputs, repeated and compared bit for bit
+(PyTorch 2.11.0+rocm7.2, 24 Dec 2026):
+
+| Kernel selection | Products | Wrong |
+|---|---|---|
+| Stock tables (`MT128x128x32`), one 20 s run | 14,780 | 41, then the GPU hung |
+| Patched tables, one 60 s run | 418,181 | 0 |
+
+Most wrong products differ in one output column by a small amount, but a few held values from 1e24 up to 1e34. Wrong
+values together with hangs were first reported for `MT32x32x128` in
+[rocm-libraries#17314](https://github.com/ROCm/rocm-libraries/issues/17314).
+
+`check_wrong_results.py` tests your own system, usually within seconds. **It can hang the GPU on an affected system**,
+so save your work first:
+
+```bash
+python3 check_wrong_results.py                                                               # stock
+HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched python3 check_wrong_results.py          # patched
+```
+
+If you trained or computed something on the stock tables with one of these kernels, its results may contain such
+errors. `check_kernels.sh` (below) shows which kernels a workload uses.
+
 ## What this does
 
 `hipblaslt_patch.py` makes a **copy** of hipBLASLt's gfx1201 kernel-selection tables in which no entry selects a
@@ -140,6 +166,8 @@ it, please open an issue with what you ran and whether it held, so this list can
   If you serve models with this, check your outputs for non-finite values before you rely on it, and keep a way
   back. (In the 24-hour patched training run here, every loss and gradient was finite.)
 
+  The wrong results described above do not explain this report, because these kernels were not launched there.
+
 ## Known limits
 
 - **One table entry has no safe replacement**, in both libraries: an FP8 × FP8 → BF8 GEMM with bias, near
@@ -193,6 +221,7 @@ With 8 steps per doubling, the padding costs about 6 % on average. In our job it
 | File | What it is |
 |---|---|
 | `hipblaslt_patch.py` | builds, scans and verifies the patched copy |
+| `check_wrong_results.py` | repeats a bf16 matmul and reports results that change |
 | `check_kernels.sh` | lists the hipBLASLt kernels any command launches |
 | `tools/torch_sweep.py` | random-size PyTorch GEMM workload |
 | `tools/gemm_sweep.cpp` | random-size hipBLASLt GEMM workload without PyTorch |
