@@ -146,9 +146,16 @@ ROCm 10.2. If you try it, please open an issue with what you ran and whether it 
 ## Host memory growth (a related, general tip)
 
 If a long job's process memory (not GPU memory) keeps growing for hours, check how many different matrix sizes it
-uses. hipBLASLt and rocBLAS keep a small amount of host memory (about 30 KB here) for each new GEMM shape they see.
-A program whose sizes change every step (variable-length batches, for example) keeps meeting new shapes. In our
-training job that added about 1.8 GB per hour.
+uses. hipBLASLt keeps host memory for every new GEMM problem it is asked about, for the life of the process:
+7.9 KB per problem with the hipBLASLt in the PyTorch ROCm 7.2 wheel and 18.3 KB with ROCm 10.2. Destroying the
+handle does not give it back. The memory sits in TensileLite's solution cache (`CachingLibrary`), which has no size
+limit; this is reported upstream with a small reproducer in
+[ROCm/rocm-libraries#18411](https://github.com/ROCm/rocm-libraries/issues/18411).
+
+One framework-level shape can make several GEMM problems (the forward GEMM and the two backward GEMMs, for
+example), so the cost per shape can be higher: about 30 KB in our job. A program whose sizes change every step
+(variable-length batches, for example) keeps meeting new shapes. In our training job that added about 1.8 GB per
+hour.
 
 The fix is to round the changing dimensions to a few fixed sizes, for example padding the time dimension of each
 batch up to one of a handful of lengths:
