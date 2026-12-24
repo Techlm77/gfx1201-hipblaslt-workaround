@@ -62,6 +62,20 @@ python3 check_wrong_results.py                                                  
 HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched python3 check_wrong_results.py          # patched
 ```
 
+**What we know about the cause so far** (details in
+[this comment](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8043889359)): it is sensitive to timing inside the
+kernel's main loop. All of these are test builds of that one kernel, on one card:
+
+| Version of the kernel | Wrong results | 10-minute hang test |
+|---|---|---|
+| Unchanged | 45 of 18,498 | not run (hung within 21 to 195 s in the same setup) |
+| Four local-memory waits in the main loop made complete | 3 of 274,358 | no hang |
+| A short pause before four local-memory loads | 0 of 184,705 | no hang |
+| The register hazard waits from [rocm-libraries#16097](https://github.com/ROCm/rocm-libraries/pull/16097) | 32 of 8,478 | not run (hung in a 20 s check) |
+
+Why the timing matters is not known. These test kernels are not part of this repository: the patched tables avoid the
+kernel altogether, which is faster than the pause and needs no modified GPU code.
+
 If you trained or computed something on the stock tables with one of these kernels, its results may contain such
 errors. `check_kernels.sh` (below) shows which kernels a workload uses.
 
