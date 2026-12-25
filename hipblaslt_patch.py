@@ -163,9 +163,11 @@ def bad_entries(d):
     found = []
     for r in d.get('library', {}).get('rows', []):
         for e in r['library']['table']:
-            m = BAD.search(sols[e['index']])
+            # newer libraries also have PredictionMatching rows, whose table is a plain list of solution indices
+            i, key = (e['index'], e['key']) if isinstance(e, dict) else (e, None)
+            m = BAD.search(sols[i])
             if m:
-                found.append((m.group(1), e['key']))
+                found.append((m.group(1), key))
     return found
 
 
