@@ -39,6 +39,23 @@ which hands many gfx1201 GEMMs to hipBLASLt.
 AMD's official workaround (`TORCH_BLAS_PREFER_HIPBLASLT=0` and `ROCBLAS_USE_HIPBLASLT=0`, so that rocBLAS's own
 kernels do the work) also stopped the hang in a 10-hour test here, but the same training job ran about **4× slower**.
 
+**On PyTorch 2.11 and older those two variables are not enough.** Those versions only act on
+`TORCH_BLAS_PREFER_HIPBLASLT=1` and ignore `0` (fixed in 2.12). With only a gfx1201 card visible, PyTorch 2.11 still ran
+hipBLASLt kernels with both variables set. The 10-hour test above also switched the library in Python, which works:
+
+```python
+torch.backends.cuda.preferred_blas_library("cublas")   # means rocBLAS on ROCm; also set ROCBLAS_USE_HIPBLASLT=0
+```
+
+`ROCBLAS_USE_HIPBLASLT=0` is needed as well: without it rocBLAS passed every GEMM in the test back to hipBLASLt.
+Which kernels ran for the same bf16 products (HIP kernel log, 25 Dec 2026):
+
+| Settings, one R9700 visible | PyTorch 2.11.0+rocm7.2 | PyTorch 2.15.0+rocm10.0 |
+|---|---|---|
+| both variables `=0` | hipBLASLt | rocBLAS |
+| `preferred_blas_library("cublas")` only | hipBLASLt (through rocBLAS) | not tested |
+| `preferred_blas_library("cublas")` and `ROCBLAS_USE_HIPBLASLT=0` | rocBLAS | rocBLAS |
+
 ### Wrong results, not only hangs
 
 On the test card here, the `MT128x128x32` kernel from TheRock#9279 also **silently returns wrong results**, and does so
