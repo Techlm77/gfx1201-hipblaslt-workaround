@@ -71,8 +71,18 @@ Most wrong products differ in one output column by a small amount, but a few hel
 values together with hangs were first reported for `MT32x32x128` in
 [rocm-libraries#17314](https://github.com/ROCm/rocm-libraries/issues/17314).
 
-`check_wrong_results.py` tests your own system, usually within seconds. **It can hang the GPU on an affected system**,
-so save your work first:
+`check_wrong_results.py` tests your own system, usually within seconds. It now has results from two gfx1201 cards,
+each with the hipBLASLt bundled in PyTorch's ROCm 7.2 wheels (the same 18,034 / 4,587 / 0 hang-prone table entries):
+
+| Card | Tables | Result |
+|---|---|---|
+| Radeon AI PRO R9700 (here), PyTorch 2.11.0+rocm7.2, kernel 7.3.9 | stock | 5 wrong in 0.3 to 0.4 s, three runs out of three |
+| | patched | 0 wrong in 138,033 |
+| RX 9070 XT ([another user](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8062371265)), PyTorch 2.14.1+rocm7.2, kernel 7.3.9 | stock | 5 wrong in 48 products (1.2 s); the next two runs hung the GPU with the same `MES ... REMOVE_QUEUE` / `SUSPEND` / `device wedged` messages, and it needed a reboot |
+| | patched | 0 wrong in 352,809 (60 s), no hang |
+
+So it is not one board: the same library gives wrong results and hangs on both cards, and the patched tables
+stopped both on both. **It can hang the GPU on an affected system**, so save your work first:
 
 ```bash
 python3 check_wrong_results.py                                                               # stock
@@ -210,11 +220,16 @@ hang, with the display moved to the integrated GPU. At the earlier rate that wou
 something changed with the kernel update or the display move, and on this PC this job no longer shows what the
 patch does. Others still report the hang on 7.3.8; see also the report from others below.
 
-Not tested here: image generation, other ROCm versions, RX 9070 / 9070 XT, and long runs on ROCm 10.2. If you try
-it, please open an issue with what you ran and whether it held, so this list can grow.
+Not tested here: image generation, other ROCm versions, the RX 9070, and long runs on ROCm 10.2 (the RX 9070 XT has a
+result from another user: see below). If you try it, please open an issue with what you ran and whether it held, so
+this list can grow.
 
 ### Reports from others
 
+- **`check_wrong_results.py` on an RX 9070 XT (gfx1201)**, kernel 7.3.9, PyTorch 2.14.1+rocm7.2
+  ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8062371265)): with the stock tables, 5 wrong
+  results in 1.2 s, then two runs that hung the GPU with the same messages as here (reboot needed); with the patched
+  tables, 0 wrong in 352,809 products and no hang. The wrong values were all with 95 to 97 rows, as here.
 - **LLM inference server, 3× RX 9070 XT (gfx1201)**, kernel 7.3.9, ROCm 10.2 plus a ROCm 7.x library bundle
   ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8029849741)): no kernel from the three
   families was launched, and there were 0 hangs through very long prompts and a request-cancellation soak, at about
