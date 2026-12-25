@@ -233,7 +233,12 @@ handle does not give it back. The memory sits in TensileLite's solution cache (`
 limit; this is reported upstream with a small reproducer in
 [ROCm/rocm-libraries#18411](https://github.com/ROCm/rocm-libraries/issues/18411). Two fixes are proposed:
 [#18420](https://github.com/ROCm/rocm-libraries/pull/18420) stops each problem being stored twice (half the growth
-on ROCm 10.2), and [#18425](https://github.com/ROCm/rocm-libraries/pull/18425) puts a size limit on the cache.
+on ROCm 10.2), and [#18425](https://github.com/ROCm/rocm-libraries/pull/18425) puts a size limit on the cache. Neither is merged yet (25 December 2026). If you
+build #18425 yourself, read [this comment](https://github.com/ROCm/rocm-libraries/pull/18425#issuecomment-8053504712)
+first: as proposed on 24 December, its eviction code keeps `std::unordered_map` iterators, which stop being valid when
+the map grows. It worked in a normal GCC build of the cache code alone, but GCC's debug mode stops on it. The comment
+has a small change that passed the same test. `hipblaslt_patch.py` in this repository does not touch the cache and is
+not affected.
 
 One framework-level shape can make several GEMM problems (the forward GEMM and the two backward GEMMs, for
 example), so the cost per shape can be higher: about 30 KB in our job. A program whose sizes change every step
