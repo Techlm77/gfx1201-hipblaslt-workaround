@@ -250,7 +250,7 @@ The selected kernels were identical in all 8,401 comparisons. The cost: a progra
 [`patches/hipblaslt-10.2-cache-limit.patch`](patches/hipblaslt-10.2-cache-limit.patch) is that combination, for people
 who build hipBLASLt themselves from the `therock-10.2` source of ROCm/rocm-libraries (`git apply` in its top folder).
 It changes two headers of the host library `libtensilelite-host.so` and no GPU kernel. The cache limit is
-nandhakumar-manikandasamy's work from #18425. The correction is explained
+[@nandhakumar-manikandasamy](https://github.com/nandhakumar-manikandasamy)'s work from #18425. The correction is explained
 [in this comment](https://github.com/ROCm/rocm-libraries/pull/18425#issuecomment-8053504712): the proposed code kept
 `std::unordered_map` iterators, which stop being valid when the map grows. The patch does not fix the hangs or the
 wrong results; `hipblaslt_patch.py` is for those, and does not touch the cache.
