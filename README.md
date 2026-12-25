@@ -233,12 +233,27 @@ handle does not give it back. The memory sits in TensileLite's solution cache (`
 limit; this is reported upstream with a small reproducer in
 [ROCm/rocm-libraries#18411](https://github.com/ROCm/rocm-libraries/issues/18411). Two fixes are proposed:
 [#18420](https://github.com/ROCm/rocm-libraries/pull/18420) stops each problem being stored twice (half the growth
-on ROCm 10.2), and [#18425](https://github.com/ROCm/rocm-libraries/pull/18425) puts a size limit on the cache. Neither is merged yet (25 December 2026). If you
-build #18425 yourself, read [this comment](https://github.com/ROCm/rocm-libraries/pull/18425#issuecomment-8053504712)
-first: as proposed on 24 December, its eviction code keeps `std::unordered_map` iterators, which stop being valid when
-the map grows. It worked in a normal GCC build of the cache code alone, but GCC's debug mode stops on it. The comment
-has a small change that passed the same test. `hipblaslt_patch.py` in this repository does not touch the cache and is
-not affected.
+on ROCm 10.2), and [#18425](https://github.com/ROCm/rocm-libraries/pull/18425) puts a size limit on the cache. Neither is merged
+yet (25 December 2026).
+
+Tested together here on ROCm 10.2, 20,000 different GEMM problems on an R9700:
+
+| hipBLASLt 10.2 | Host memory kept per new problem | Process memory at the end |
+|---|---|---|
+| unchanged | 18,304 B | 639 MB |
+| #18420 | 9,136 B | 464 MB |
+| #18420 + #18425 + a small correction | 0 B once 4,096 problems are cached | 327 MB |
+
+The selected kernels were identical in all 8,401 comparisons. The cost: a program that keeps cycling through more than
+4,096 different problems spends about 6 microseconds per lookup instead of 4. `TENSILE_MAX_CACHE_SIZE` changes the limit.
+
+[`patches/hipblaslt-10.2-cache-limit.patch`](patches/hipblaslt-10.2-cache-limit.patch) is that combination, for people
+who build hipBLASLt themselves from the `therock-10.2` source of ROCm/rocm-libraries (`git apply` in its top folder).
+It changes two headers of the host library `libtensilelite-host.so` and no GPU kernel. The cache limit is
+nandhakumar-manikandasamy's work from #18425. The correction is explained
+[in this comment](https://github.com/ROCm/rocm-libraries/pull/18425#issuecomment-8053504712): the proposed code kept
+`std::unordered_map` iterators, which stop being valid when the map grows. The patch does not fix the hangs or the
+wrong results; `hipblaslt_patch.py` is for those, and does not touch the cache.
 
 One framework-level shape can make several GEMM problems (the forward GEMM and the two backward GEMMs, for
 example), so the cost per shape can be higher: about 30 KB in our job. A program whose sizes change every step
