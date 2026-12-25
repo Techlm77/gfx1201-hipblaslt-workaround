@@ -95,6 +95,21 @@ Neighbouring sizes with changing lengths gave 0 of 48,033 (3 seconds each), but 
 24,111, and an earlier fixed-length run (4096 × 5120, 100 rows) hung the GPU: rarer is not the same as safe. A clean result for one workload says
 little about another, and the high rate above is a worst case, not what every program will see.
 
+Other ways to run it (`--help` explains the layout):
+
+- `--shape M,N,K` repeats one fixed product instead: an M × N output with inner size K, as in a linear layer (the
+  input is M × K, the weight N × K). The default run uses M = 95 to 103, N = 4096, K = 5120, so
+  `--shape 100,4096,5120` is the fixed-length case above. `--dtype fp16` switches to fp16.
+- `--fresh-process N` starts N new processes one after another, 5 ms apart (`--pause-ms`). Each one computes the
+  product once, and every output is compared bit for bit with the first: the method of the Unsloth report below.
+  `--shape 1024,512,151936 --fresh-process 1000` uses their size. Their program's layout is not stated, so this is
+  the same size, not necessarily the same kernel.
+- `--preset llm` (or `image`, `video`, `audio`, `training`, `all`) repeats 9 to 12 sizes from public models of that
+  kind, 5 seconds each, and prints one row per size. The sizes and their sources are listed in the script.
+
+At the start it prints the torch and hipBLASLt it uses (and `HIPBLASLT_TENSILE_LIBPATH` if set), so results from
+different libraries can be told apart.
+
 ### What about LLMs?
 
 Tested on the same card, PyTorch 2.11.0+rocm7.2, bf16, the same prompts repeated and compared bit for bit:
@@ -162,6 +177,12 @@ python3 hipblaslt_patch.py --out ~/hipblaslt-gfx1201-patched
 export HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched
 ```
 
+`--scan` also counts the gfx12 `s_wait_alu` instructions in the library's small `extop_gfx1200.co` and
+`extop_gfx1201.co` files. That is how Unsloth (see the reports below) tells builds that include
+[rocm-libraries#16097](https://github.com/ROCm/rocm-libraries/pull/16097) (gfx12 register hazard waits, merged
+24 Nov 2026) from older ones. It only dates the build: it is **not** a sign that the hangs or wrong results are fixed.
+Both libraries in the table above have none.
+
 Which library gets patched:
 
 - **PyTorch from pip** (ROCm wheels bundle their own hipBLASLt): run the script with the same Python that runs your
@@ -182,6 +203,38 @@ python3 hipblaslt_patch.py --verify ~/hipblaslt-gfx1201-patched   # says REBUILD
 ```
 
 **Undo:** `unset HIPBLASLT_TENSILE_LIBPATH` (and delete the folder).
+
+## Using it with your setup
+
+The variable has to be in the environment of the program that loads hipBLASLt when that program starts, and the copy
+has to be built from the same hipBLASLt that the program loads. `check_wrong_results.py` prints which one PyTorch
+loads. Setting the variable from inside a program that is already running was not tested.
+
+- **A plain PyTorch script:** `export` the variable before starting it, or put it in front of the command:
+  `HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched python3 your_script.py`. Build the copy with the same
+  Python. Tested here (the PyTorch runs under "What has been tested").
+- **ComfyUI:** on Linux with PyTorch from pip, ComfyUI uses the hipBLASLt bundled in that PyTorch wheel, so build the
+  copy with the Python of ComfyUI's own environment (for example `venv/bin/python hipblaslt_patch.py --out ...` in
+  its folder). Then start it with the variable in front (`HIPBLASLT_TENSILE_LIBPATH=... python main.py`), or put
+  both in a small launch script. Not tested here.
+- **Stable Diffusion WebUI-style launchers:** add `export HIPBLASLT_TENSILE_LIBPATH=...` to `webui-user.sh`, which
+  `webui.sh` reads at start, and build the copy with the Python in the WebUI's `venv`. Not tested here.
+- **vLLM:** set it in the environment of `vllm serve`, and build the copy from the PyTorch that vLLM runs on (inside
+  its container, if it runs in one). Not tested here; others report hangs with vLLM.
+- **Docker:** a container usually has its own PyTorch or ROCm, not the host's, so build the copy inside it, with its
+  Python and `--copy`, into a mounted folder, and pass the variable with `-e`, for example
+  `docker run -v ~/hipblaslt-patched:/opt/hipblaslt-patched -e HIPBLASLT_TENSILE_LIBPATH=/opt/hipblaslt-patched ...`
+  (and once, inside it: `python3 hipblaslt_patch.py --copy --out /opt/hipblaslt-patched`). Not tested here.
+- **systemd services:** add `Environment=HIPBLASLT_TENSILE_LIBPATH=/full/path/to/hipblaslt-gfx1201-patched` to the
+  `[Service]` section (`systemctl edit <service>`) and restart the service. systemd does not expand `~`, so give
+  the full path. Not tested here.
+- **llama.cpp and Ollama:** in our test, llama.cpp with quantised models did not use hipBLASLt at all (Qwen3-0.6B
+  Q8_0 and Qwen3-8B Q4_K_M, ROCm 10.2), so the variable changes nothing there. F16 / BF16 models were not tested,
+  and Ollama was not tested. `check_kernels.sh` (below) shows whether a program uses hipBLASLt.
+
+To check sizes like those of your kind of work, run `python3 check_wrong_results.py --preset <kind>` (`llm`,
+`image`, `video`, `audio`, `training` or `all`), once without the variable and once with it. It can hang the GPU on
+an affected system, so save your work first.
 
 ## Check it with your own workload
 
@@ -240,6 +293,16 @@ this list can grow.
   back. (In the 24-hour patched training run here, every loss and gradient was finite.)
 
   The wrong results described above do not explain this report, because these kernels were not launched there.
+- **Unsloth, Radeon AI PRO R9700**
+  ([unslothai/unsloth#26586](https://github.com/unslothai/unsloth/pull/26586), merged 25 Dec 2026): on Linux, Unsloth
+  Studio no longer lets an older system ROCm replace the hipBLASLt it ships with its llama.cpp for RX 9000 cards.
+  Their test: the same program and the same bf16 product (1024 × 512, inner size 151,936), started again and again
+  after a 5 ms pause, compared bit for bit. It gave 106 wrong of 23,025 with ROCm 7.13, 0 of 25,836 with ROCm 7.10
+  and 0 of 26,151 with the ROCm that ships with their llama.cpp. They did not see a wrong product inside llama.cpp
+  itself. They tell the newer builds apart by the waits from
+  [rocm-libraries#16097](https://github.com/ROCm/rocm-libraries/pull/16097) and say the waits are not a proven cure.
+  In our own test, the `MT128x128x32` kernel rebuilt with those waits changed nothing: about the same rate of wrong
+  results, and it still hung ([details](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8043008294)).
 
 ## Known limits
 

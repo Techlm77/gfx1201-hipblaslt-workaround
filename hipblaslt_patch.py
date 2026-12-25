@@ -229,6 +229,31 @@ def patch_table(d, stats):
 
 # --- commands --------------------------------------------------------------------------------------------------
 
+def wait_alu_count(path):
+    """gfx12 s_wait_alu instructions in a code object, counted as Unsloth does: 4-byte words whose bytes 2-3 are
+    0x88 0xbf (the SOPP encoding of s_wait_alu)."""
+    with open(path, 'rb') as f:
+        code = f.read()
+    return sum(code[i + 2:i + 4] == b'\x88\xbf' for i in range(0, len(code) - 3, 4))
+
+
+def build_date_lines(stock):
+    """Whether the library's gfx1200 / gfx1201 extop code includes the waits of rocm-libraries#16097."""
+    root = os.path.dirname(stock) if re.fullmatch(r'gfx[0-9a-f]+', os.path.basename(stock)) else stock
+    lines = []
+    for arch in ('gfx1200', 'gfx1201'):
+        for p in (os.path.join(root, arch, f'extop_{arch}.co'), os.path.join(root, f'extop_{arch}.co')):
+            if os.path.isfile(p):
+                n = wait_alu_count(p)
+                lines.append(f'  extop_{arch}.co: {n:,} s_wait_alu instructions, so this build '
+                             f'{"includes" if n else "does not include"} rocm-libraries#16097 '
+                             '(gfx12 SGPR read-hazard waits, merged 2026-11-24)')
+                break
+    if not lines:
+        return ['  no extop_gfx1200.co or extop_gfx1201.co found, so the rocm-libraries#16097 check was skipped']
+    return lines + ['  (information only: this dates the build; it is NOT a sign that the hangs or wrong results are fixed)']
+
+
 def scan(stock, arch):
     per_family = collections.Counter(); hit_tables = 0
     names = tables(stock, arch)
@@ -240,6 +265,7 @@ def scan(stock, arch):
     print(f'{stock}\n  {len(names)} {arch} selection tables; {hit_tables} of them select a hang-prone kernel')
     for fam in ('128x128x32', '32x32x128', '16x32x256'):
         print(f'  MT{fam}: {per_family[fam]:,} table entries')
+    print('\n'.join(build_date_lines(stock)))
     return 0
 
 
