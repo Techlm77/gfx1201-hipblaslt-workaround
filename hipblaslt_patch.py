@@ -362,7 +362,7 @@ def scan(stock, arch):
 
 def build(stock, arch, out, copy):
     os.makedirs(out, exist_ok=True)
-    stats = collections.Counter(); t0 = time.time(); patched = {}
+    stats = collections.Counter(); t0 = time.time(); patched = {}; unchanged = {}
     todo = set(tables(stock, arch))
     for name in sorted(os.listdir(stock)):
         src = os.path.join(stock, name); dst = os.path.join(out, name)
@@ -377,20 +377,23 @@ def build(stock, arch, out, copy):
                 dump(d, dst)
                 patched[name] = sha256(src)
                 continue
+            unchanged[name] = bad_entries(d)   # bad entries of a table with no replacement for any of them
         if copy:
             (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, dst)
         else:
             os.symlink(src, dst)
-    left = []   # check: no entry in a written table still selects a bad kernel
-    for name in patched:
-        left += [{'table': name, 'family': f, 'key': k} for f, k in bad_entries(load(os.path.join(out, name)))]
+    left = []   # check: no entry in a written table still selects a bad kernel (plus those of unchanged tables)
+    for name in sorted(set(patched) | {n for n, found in unchanged.items() if found}):
+        found = bad_entries(load(os.path.join(out, name))) if name in patched else unchanged[name]
+        left += [{'table': name, 'family': f, 'key': k} for f, k in found]
     manifest = {'tool': f'hipblaslt_patch.py {VERSION}', 'made': time.strftime('%F %T'), 'stock': stock,
                 'arch': arch, 'bad_families': BAD.pattern, 'copy': copy, 'patched_tables': len(patched),
                 'bad_entries_left': len(left), 'left': left, 'stats': dict(stats), 'stock_sha256': patched}
     json.dump(manifest, open(os.path.join(out, 'hipblaslt_patch-manifest.json'), 'w'), indent=1)
     s = dict(stats)
-    print(f'stock {stock}\nout   {out}\n{len(patched)} tables patched, {s.get("bad_entries", 0):,} entries repointed '
-          f'away from the hang-prone families in {time.time() - t0:.0f} s')
+    n = s.get('bad_entries', 0)
+    print(f'stock {stock}\nout   {out}\n{len(patched)} tables patched: {n - len(left):,} of {n:,} entries moved away '
+          f'from the hang-prone families in {time.time() - t0:.0f} s')
     for k in sorted(s):
         if k.startswith('from:'):
             print(f'  {k[5:]}: {s[k]:,}')
