@@ -24,7 +24,7 @@ Public reports trace this to a few hipBLASLt GEMM kernel families that the libra
 |---|---|
 | `MT128x128x32` | [ROCm/TheRock#9279](https://github.com/ROCm/TheRock/issues/9279) |
 | `MT32x32x128` | [ROCm/rocm-libraries#17314](https://github.com/ROCm/rocm-libraries/issues/17314) |
-| `MT16x32x256` | [ROCm/rocm-libraries#18224](https://github.com/ROCm/rocm-libraries/issues/18224) |
+| `MT16x32x256` | [ROCm/rocm-libraries#18224](https://github.com/ROCm/rocm-libraries/issues/18224) (hangs on one multi-GPU host; its reporter now suspects one faulty card, and no wrong results have been shown) |
 
 They are still selected in the newest libraries checked here. Table entries that pick them:
 
@@ -222,7 +222,7 @@ loads. Setting the variable from inside a program that is already running was no
 - **ComfyUI:** on Linux with PyTorch from pip, ComfyUI uses the hipBLASLt bundled in that PyTorch wheel, so build the
   copy with the Python of ComfyUI's own environment (for example `venv/bin/python hipblaslt_patch.py --out ...` in
   its folder). Then start it with the variable in front (`HIPBLASLT_TENSILE_LIBPATH=... python main.py`), or put
-  both in a small launch script. Not tested here.
+  both in a small launch script. Tested here with a Qwen-Image 2.1 workflow (see "What has been tested").
 - **Stable Diffusion WebUI-style launchers:** add `export HIPBLASLT_TENSILE_LIBPATH=...` to `webui-user.sh`, which
   `webui.sh` reads at start, and build the copy with the Python in the WebUI's `venv`. Not tested here.
 - **vLLM:** set it in the environment of `vllm serve`, and build the copy from the PyTorch that vLLM runs on (inside
@@ -272,6 +272,9 @@ On one Radeon AI PRO R9700 (32 GB), Arch Linux, kernel 7.3.9, linux-firmware 202
 | A long PyTorch inference job (about 40 minutes of full GPU load) | the same | no hang |
 | Random-size PyTorch sweep, 55,399 workloads | the same | 1,453 different hipBLASLt kernels, none from the hang-prone families |
 | Random-size hipBLASLt sweeps, 147,665 and 74,387 GEMMs | ROCm 10.2 (Arch), patched | about 2,000 different kernels, none from the hang-prone families, no errors |
+| ComfyUI image generation: Qwen-Image 2.1 (INT8 weights), 1024 × 1024, 35 steps, the same seed | PyTorch 2.14.1+rocm7.2 (ComfyUI's own), stock and patched | stock ran 2 kernels from the `MT128x128x32` family, patched ran none (11 hipBLASLt kernels in both); the same picture (average pixel difference 0.09 of 255); patched about 8 % slower (56 s against 52 s) |
+| Unsloth's product (see the reports below) as `dy @ w`: `--shape 512,1024,151936 --layout dgrad` | PyTorch 2.11.0+rocm7.2 | stock: 5 wrong in 54 products (0.4 s); patched: 0 in 47,324 (2 minutes); the other order and `x @ w.T`: 0 wrong on both |
+| `--preset all`: 53 sizes from public LLM, image, video, audio and training models, 5 s each | the same | 0 wrong on both, stock (914,442 products) and patched (912,632): the wrong results stay specific to some sizes |
 
 Before the patch, the same training job hung after 5 minutes to 2 hours, three times, on kernel 7.3.6.
 **Caveat:** on kernel 7.3.9 the same job has since run 9½ hours on the *stock* tables (2.5 h and 7 h) without a
@@ -279,7 +282,8 @@ hang, with the display moved to the integrated GPU. At the earlier rate that wou
 something changed with the kernel update or the display move, and on this PC this job no longer shows what the
 patch does. Others still report the hang on 7.3.8; see also the report from others below.
 
-Not tested here: image generation, other ROCm versions, the RX 9070, and long runs on ROCm 10.2 (the RX 9070 XT has a
+Not tested here: running the ROCm 10.0 and 10.4-nightly tables on a GPU (they are built and checked), the RX 9070,
+and long runs on ROCm 10.2 (the RX 9070 XT has a
 result from another user: see below). If you try it, please open an issue with what you ran and whether it held, so
 this list can grow.
 
@@ -309,6 +313,8 @@ this list can grow.
   [rocm-libraries#16097](https://github.com/ROCm/rocm-libraries/pull/16097) and say the waits are not a proven cure.
   In our own test, the `MT128x128x32` kernel rebuilt with those waits changed nothing: about the same rate of wrong
   results, and it still hung ([details](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8043008294)).
+  Their size tested here (see "What has been tested"): as `dy @ w`, the layout of an LM head's input gradient, the
+  stock 7.2 library gave 5 wrong results in 0.4 s through `MT128x128x32`, and the patched tables 0 in 47,324.
 
 ## Known limits
 
