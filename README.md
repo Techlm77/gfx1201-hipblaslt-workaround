@@ -304,14 +304,14 @@ hang, with the display moved to the integrated GPU. At the earlier rate that wou
 something changed with the kernel update or the display move, and on this PC this job no longer shows what the
 patch does. Others still report the hang on 7.3.8; see also the report from others below.
 
-**Linux 7.3.11 (26 Dec 2026): the forced hang no longer reproduced here.** The `MT128x128x32` kernel from #9279 in a
-tight loop with a 4 MiB pageable host-to-GPU copy every 20 ms hung 3 times out of 3 on 7.3.9 (after 25, 37 and
-196 s). On 7.3.11 the same two setups ran 10 minutes each (about 13 million products) with no hang and no amdgpu
-error. The GPU firmware was the same (linux-firmware 20261224 changes only the display firmware of these cards;
-MES stays 0x97), so the difference is in the kernel driver: 7.3.10 and 7.3.11 bring several userptr, SVM and MES
-fixes, and which one matters was not tested. This is two runs, so a longer test is still to come. **The wrong
-results did not change:** after the update the stock tables still gave 5 wrong products in 0.3 s, and the patched
-tables none. So the patch is still needed for correct results, even if hangs become rarer.
+**Linux 7.3.11 (26 Dec 2026): the forced hang still happens.** The `MT128x128x32` kernel from #9279 in a tight loop
+with a 4 MiB pageable host-to-GPU copy every 20 ms hung 3 times out of 3 on 7.3.9 (after 25, 37 and 196 s). On 7.3.11
+two such runs came through 10 minutes each without a hang, but the next one, with `tools/hang_ab.py` as published here,
+hung after 36 s (387,520 products) with the same GPU status as the hangs on 7.3.9 (`GRBM_STATUS 0xa840782c`) and no
+amdgpu or MES line in the kernel log while it sat there. So the driver changes in 7.3.10 and 7.3.11 (userptr, SVM,
+TBA/TMA and MES fixes, all also in 7.4) do not remove it; the two clean runs were luck. **The wrong results did not
+change either:** the stock tables still gave 5 wrong products in 0.3 s, and the patched tables none. The patch is still
+needed, for the hangs and for correct results.
 
 Not tested here: running the ROCm 10.0 and 10.4-nightly tables on a GPU (they are built and checked), the RX 9070,
 and long runs on ROCm 10.2 (the RX 9070 XT has a
