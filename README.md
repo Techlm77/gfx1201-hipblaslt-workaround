@@ -269,6 +269,21 @@ Two ready-made workloads are in `tools/`:
 - `tools/gemm_sweep.cpp`: the same idea against the system ROCm's hipBLASLt, without PyTorch
   (`hipcc -O2 -o gemm_sweep tools/gemm_sweep.cpp -lhipblaslt`, then `./gemm_sweep 60`).
 
+The forced-hang reproducer from "What has been tested" is `tools/hang_ab.py`: one GEMM shape in a tight PyTorch loop,
+with a second thread that makes the kernel driver evict and restore the process's GPU queues. **Save your work first:**
+on an affected kernel it can hang the GPU, and the desktop with it if the display is on this card. The two runs that
+hung on Linux 7.3.9 and not on 7.3.11, on the stock tables (`HIPBLASLT_TENSILE_LIBPATH` unset):
+
+```bash
+python3 -I tools/hang_ab.py --case 9279 --rows 100 --expect MT128x128x32 --allow-stock --evict copyonly --seconds 600
+python3 -I tools/hang_ab.py --case 9279 --rows 100 --expect MT128x128x32 --allow-stock --evict svmfree --seconds 600
+```
+
+`--expect` stops the run before the loop if hipBLASLt picks another kernel for that shape on your install. A run
+that does not hang ends with `DONE no hang: N GEMMs in 600 s`; a hang stops `heartbeat.txt` from changing and puts MES
+lines in the kernel log (`journalctl -k`). With the patched tables that kernel is never chosen, so `--expect` stops
+the run; use `check_wrong_results.py` for the patched side. `--check` compares every result with the first.
+
 ## What has been tested
 
 On one Radeon AI PRO R9700 (32 GB), Arch Linux, kernel 7.3.9, linux-firmware 20261124 (MES firmware 0x97):
@@ -469,5 +484,6 @@ come from runs on real hardware: ours, unless the text names someone else's repo
 | `check_kernels.sh` | lists the hipBLASLt kernels any command launches |
 | `tools/torch_sweep.py` | random-size PyTorch GEMM workload |
 | `tools/gemm_sweep.cpp` | random-size hipBLASLt GEMM workload without PyTorch |
+| `tools/hang_ab.py` | the forced-hang reproducer (one kernel in a loop, queues evicted alongside) |
 
 MIT licence. Use at your own risk: this edits which kernel hipBLASLt chooses, not the kernels themselves.
