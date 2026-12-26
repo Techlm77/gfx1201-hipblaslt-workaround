@@ -104,8 +104,9 @@ Other ways to run it (`--help` explains the layout):
   `--shape 100,4096,5120` is the fixed-length case above. `--dtype fp16` switches to fp16.
 - `--fresh-process N` starts N new processes one after another, 5 ms apart (`--pause-ms`). Each one computes the
   product once, and every output is compared bit for bit with the first: the method of the Unsloth report below.
-  `--shape 1024,512,151936 --fresh-process 1000` uses their size. Their program's layout is not stated, so this is
-  the same size, not necessarily the same kernel.
+  `--shape 512,1024,151936 --layout dgrad --fresh-process 1000` uses their size as an LM head's input gradient
+  (`dy @ w`), the layout that gave wrong results here through `MT128x128x32` (see "What has been tested"); their
+  program's layout is not stated. `--layout` (`fwd`, `dgrad`, `wgrad`) picks which product `--shape` repeats.
 - `--preset llm` (or `image`, `video`, `audio`, `training`, `all`) repeats 9 to 12 sizes from public models of that
   kind, 5 seconds each, and prints one row per size. The sizes and their sources are listed in the script.
 
