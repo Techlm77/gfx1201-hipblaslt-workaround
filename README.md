@@ -18,6 +18,9 @@ amdgpu 0000:03:00.0: GPU mode1 reset
 amdgpu 0000:03:00.0: VRAM is lost due to GPU reset!
 ```
 
+On a card that drives no display, the log can instead end with `[drm] device wedged, but no recovery needed`, and the
+card stays stuck until a reboot: see "If the GPU hangs anyway" below.
+
 Public reports trace this to a few hipBLASLt GEMM kernel families that the library picks for gfx1201:
 
 | Kernel family | Upstream report |
@@ -417,6 +420,31 @@ Linux 7.3.11 and PyTorch 2.11.0+rocm7.2 unless noted (26 Dec 2026).
   ([#15172](https://github.com/ROCm/rocm-libraries/pull/15172)) was closed without being merged, and #14983, which
   covers the other libraries too, is still open (26 December 2026). The patch here does not change it, and
   `check_wrong_results.py` does not test it.
+
+## If the GPU hangs anyway
+
+Without the patch, or with a kernel family it does not cover, a hang ends in one of two ways:
+
+- **The driver resets the card.** The log ends with `GPU mode1 reset` or `GPU reset(1) succeeded!`, as in "The
+  problem" above. The program that hung is gone and the card's memory is lost, but the next program runs normally. Seen
+  on cards that also drive a display.
+- **The card stays wedged.** While the program is stuck, the kernel logs nothing. When it is stopped, MES does not take
+  its queue off the GPU (`MES(0) failed to respond to msg=REMOVE_QUEUE`, then `SUSPEND`; on kernels with the proposed
+  MES patches it says `rejected` instead), the driver's reset of that one queue fails (`failed to wait on hqd
+  deactivate`), and it logs `[drm] device wedged, but no recovery needed`. No full reset follows: the GPU stays at
+  100 % busy and every new GPU program hangs too. Seen on cards that drive no display: the R9700 here on 7.3.9, 7.3.11
+  and AMD's development branch (amd-staging-drm-next, December 2026) with and without a proposed amdkfd fix, and an
+  RX 9070 XT on 7.4.0. Only a reboot brought them back.
+
+What helps:
+
+- **Use the patched tables.** They keep hipBLASLt off the kernels that start these hangs.
+- **Save or checkpoint long jobs often**, and watch for progress stopping (a step counter or heartbeat file that
+  stops changing): a wedged card raises no error by itself.
+- **On a wedged card, reboot** instead of starting more GPU programs, which only hang as well.
+- The driver side is tracked in [ROCm/TheRock#10783](https://github.com/ROCm/TheRock/issues/10783), including
+  [the test of the proposed fix](https://github.com/ROCm/TheRock/issues/10783#issuecomment-8106508722) with
+  `tools/hang_ab.py`.
 
 ## Host freezes with MoE weights in host RAM (a general tip)
 
