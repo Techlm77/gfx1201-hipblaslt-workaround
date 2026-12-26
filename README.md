@@ -367,12 +367,37 @@ Linux 7.3.11 and PyTorch 2.11.0+rocm7.2 unless noted (26 Dec 2026).
 - **Only these three kernel families.** If a different kernel turns out to hang, this does not cover it.
 - **Only the default pick.** The patch changes which kernel hipBLASLt *selects* for a problem. Tools that time
   many candidate kernels per size (hipBLASLt tuning tools, PyTorch's TunableOp) may still try the hang-prone
-  ones, so keep them off (`PYTORCH_TUNABLEOP_ENABLED=0`, the default) while using this.
+  ones, so keep them off (`PYTORCH_TUNABLEOP_ENABLED=0`, the default) while using this. On the TheRock
+  10.3.0a20261116 nightly there is a second trap for such tools: `getAllAlgos` for an fp32-output TN GEMM on gfx1201
+  also lists 57 fp8 / int8 algorithms that `matmulIsAlgoSupported` rejects but `hipblasLtMatmul` runs, with wrong
+  results ([ROCm/rocm-libraries#16080](https://github.com/ROCm/rocm-libraries/issues/16080); not in ROCm 10.1.0).
 - **A separate bug the patch does not change:** on the PyTorch 2.11 / ROCm 7.2 library some stock "direct-to-VGPR"
   kernels (`DTVA1` / `DTVB1` in the name), seen in fp16 weight-gradient GEMMs (a bf16 / fp32 run faulted the same
   way), read slightly past the end of their input. When an input happens to end exactly at a GPU allocation edge, the program dies with
   `Memory access fault by GPU node-1 ... Reason: Page not present or supervisor privilege` and a `[gfxhub] page fault`
-  in the kernel log. That is a crash, not a hang, and the stock tables pick the same kernels.
+  in the kernel log. That is a crash, not a hang, and the stock tables pick the same kernels. The same over-read is
+  traced in [ROCm/legacy-rocm-build#6413](https://github.com/ROCm/legacy-rocm-build/issues/6413): `global_load_tr` in
+  direct-to-VGPR kernels with a transposed layout reads up to one load past the end, and faults only when that address
+  is not mapped. [ROCm/rocm-libraries#8909](https://github.com/ROCm/rocm-libraries/pull/8909) bounds that load (merged
+  August 2026); the fault is still reported there on ROCm 7.2.4 and 7.14.
+- **Another wrong-results bug, not these kernels:** on gfx12, a GEMM whose launch grid needs more than 65,536 tiles in
+  y or z (for example more than 2^19 = 524,288 rows with a small N) silently leaves part of the output unwritten, in
+  rocBLAS and hipBLASLt alike ([ROCm/TheRock#9270](https://github.com/ROCm/TheRock/issues/9270),
+  [ROCm/rocm-libraries#14983](https://github.com/ROCm/rocm-libraries/issues/14983)).
+  [ROCm/rocm-libraries#2681](https://github.com/ROCm/rocm-libraries/pull/2681) fixed it in hipBLASLt's development
+  branch (merged December 2025); a backport to ROCm 7.2
+  ([#15172](https://github.com/ROCm/rocm-libraries/pull/15172)) was closed without being merged, and #14983, which
+  covers the other libraries too, is still open (26 December 2026). The patch here does not change it, and
+  `check_wrong_results.py` does not test it.
+
+## Host freezes with MoE weights in host RAM (a general tip)
+
+If you keep part of a model in host RAM (for example a MoE model's experts, offloaded) and the machine freezes during
+long prompts, see [ROCm/TheRock#9861](https://github.com/ROCm/TheRock/issues/9861). A commenter on an R9700 traced it
+to Linux moving GPU-registered host memory (transparent huge page compaction), which makes KFD stop the GPU's queues
+each time. Setting THP defrag to `never`, khugepaged defrag to 0, `numa_balancing` to 0 and
+`compaction_proactiveness` to 0 took those stops during a prompt from 3 to 0, with no speed cost, and the freezes
+stopped. This is a different path from the forced hang above, which ran with no such queue stops at all.
 
 ## Host memory growth (a related, general tip)
 
