@@ -309,7 +309,9 @@ with a 4 MiB pageable host-to-GPU copy every 20 ms hung 3 times out of 3 on 7.3.
 two such runs came through 10 minutes each without a hang, but the next one, with `tools/hang_ab.py` as published here,
 hung after 36 s (387,520 products) with the same GPU status as the hangs on 7.3.9 (`GRBM_STATUS 0xa840782c`) and no
 amdgpu or MES line in the kernel log while it sat there. So the driver changes in 7.3.10 and 7.3.11 (userptr, SVM,
-TBA/TMA and MES fixes, all also in 7.4) do not remove it; the two clean runs were luck. **The wrong results did not
+TBA/TMA and MES fixes, all also in 7.4) do not remove it; the two clean runs were luck. Nor do they make it recoverable:
+when the stuck process was killed, MES did not answer `REMOVE_QUEUE` or `SUSPEND`, the driver logged "device wedged, but
+no recovery needed", yet the card stayed busy and unusable until a reboot. **The wrong results did not
 change either:** the stock tables still gave 5 wrong products in 0.3 s, and the patched tables none. The patch is still
 needed, for the hangs and for correct results.
 
