@@ -68,13 +68,17 @@ def resolve_stock(path, arch):
 
 
 def find_stock(arch):
-    """PyTorch's bundled hipBLASLt first (that is what PyTorch uses), then the system ROCm."""
+    """PyTorch's hipBLASLt first (that is what PyTorch uses), then the system ROCm. PyTorch wheels either bundle it
+    (torch/lib) or, from ROCm 10.0 on, use the one in AMD's rocm wheels (_rocm_sdk_libraries* in site-packages)."""
     cands = []
     try:
         import importlib.util
         spec = importlib.util.find_spec('torch')
         if spec and spec.origin:
-            cands.append(os.path.join(os.path.dirname(spec.origin), 'lib', 'hipblaslt', 'library'))
+            torch_dir = os.path.dirname(spec.origin)
+            cands.append(os.path.join(torch_dir, 'lib', 'hipblaslt', 'library'))
+            cands += sorted(glob.glob(os.path.join(os.path.dirname(torch_dir), '_rocm_sdk_libraries*', 'lib',
+                                                   'hipblaslt', 'library')))
     except Exception:
         pass
     for root in [os.environ.get('ROCM_PATH', '')] + sorted(glob.glob('/opt/rocm*'), reverse=True):

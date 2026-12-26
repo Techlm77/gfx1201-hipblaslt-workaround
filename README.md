@@ -189,8 +189,10 @@ The 10.4 nightly in the table above has them; the other libraries there have non
 
 Which library gets patched:
 
-- **PyTorch from pip** (ROCm wheels bundle their own hipBLASLt): run the script with the same Python that runs your
-  PyTorch, or pass `--stock .../site-packages/torch/lib/hipblaslt/library`.
+- **PyTorch from pip** (ROCm wheels bring their own hipBLASLt): run the script with the same Python that runs your
+  PyTorch, or pass `--stock .../site-packages/torch/lib/hipblaslt/library`. Some wheels (PyTorch with ROCm 10.0,
+  AMD's own ROCm 7.10+ builds) take it from AMD's `rocm` wheels instead, in
+  `site-packages/_rocm_sdk_libraries*/lib/hipblaslt/library`; the script finds that one too.
 - **System ROCm** (`/opt/rocm`): found automatically when no PyTorch is installed, or pass
   `--stock /opt/rocm/lib/hipblaslt/library`. Newer ROCm releases keep one folder per GPU and compress the tables
   (`.dat.zlib`); the script handles both layouts.
