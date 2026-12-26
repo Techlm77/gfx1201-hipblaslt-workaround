@@ -154,9 +154,12 @@ def shape_arg(s):
     return m, n, k
 
 
-def sizes(shape):
-    """(M, N, K, layout) of the default test, or of --shape."""
-    return [(*shape, FWD)] if shape else [(rows, 4096, 5120, FWD) for rows in range(95, 104)]
+LAYOUTS = {"fwd": FWD, "dgrad": DGRAD, "wgrad": WGRAD}
+
+
+def sizes(shape, layout="fwd"):
+    """(M, N, K, layout) of the default test, or of --shape (with --layout)."""
+    return [(*shape, LAYOUTS[layout])] if shape else [(rows, 4096, 5120, FWD) for rows in range(95, 104)]
 
 
 def make_jobs(dev, dtype, todo):
@@ -226,6 +229,10 @@ def hipblaslt_line():
 def product_line(a):
     if a.shape:
         m, n, k = a.shape
+        if a.layout == 'dgrad':
+            return f'One {a.dtype} product: out ({m} x {n}) = dy ({m} x {k}) @ w ({k} x {n})'
+        if a.layout == 'wgrad':
+            return f'One {a.dtype} product: out ({m} x {n}) = dy.T (dy is {k} x {m}) @ x ({k} x {n})'
         return f'One {a.dtype} product: out ({m} x {n}) = x ({m} x {k}) @ w ({n} x {k}).T, in {n} of {2 * n} columns'
     return f'{a.dtype}, the default sizes (M = 95 to 103, N = 4096, K = 5120)'
 
@@ -233,7 +240,7 @@ def product_line(a):
 def child(a):
     """One --fresh-process run: make the inputs, compute once, write the output bits to a file."""
     dev = torch.device('cuda:0')
-    jobs = make_jobs(dev, DTYPES[a.dtype], sizes(a.shape))
+    jobs = make_jobs(dev, DTYPES[a.dtype], sizes(a.shape, a.layout))
     out = torch.cat([run(j).flatten() for j in jobs]).cpu()
     inputs = [int(t.view(torch.int16).sum()) for j in jobs for t in j[1:3]]   # to check that all had the same inputs
     with open(a.child, 'wb') as f:
@@ -251,13 +258,13 @@ def fresh(a):
           f'{"the product" if a.shape else "each size"} once, and every output is compared bit for bit with the first',
           flush=True)
     dtype = DTYPES[a.dtype]
-    parts = [(f'{m}x{k} by {k}x{n}', m, n) for m, n, k, _ in sizes(a.shape)]
+    parts = [(f'{m}x{k} by {k}x{n}', m, n) for m, n, k, _ in sizes(a.shape, a.layout)]
     ref = ref_t = ref_inputs = None; n = wrong = status = 0; t0 = last = time.monotonic()
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, 'out.bin')
         cmd = [sys.executable, os.path.abspath(__file__), '--dtype', a.dtype, '--child', path]
         if a.shape:
-            cmd += ['--shape', ','.join(map(str, a.shape))]
+            cmd += ['--shape', ','.join(map(str, a.shape)), '--layout', a.layout]
         for i in range(1, a.fresh_process + 1):
             if i > 1:
                 time.sleep(a.pause_ms / 1000)
@@ -337,6 +344,9 @@ def main():
                     help='stop at this many wrong results (default 5; with --preset, per size)')
     ap.add_argument('--shape', type=shape_arg, metavar='M,N,K', help='repeat one fixed product of this size')
     ap.add_argument('--dtype', choices=sorted(DTYPES), default='bf16', help='bf16 (default) or fp16')
+    ap.add_argument('--layout', choices=list(LAYOUTS), default='fwd',
+                    help='with --shape: fwd = x @ w.T (a linear layer, default), dgrad = dy @ w (its input gradient), '
+                         'wgrad = dy.T @ x (its weight gradient)')
     ap.add_argument('--fresh-process', type=int, metavar='N', help='compute the product once in each of N new processes')
     ap.add_argument('--pause-ms', type=float, default=5, help='pause between two --fresh-process launches (default 5)')
     ap.add_argument('--preset', choices=list(PRESETS) + ['all'], help='realistic sizes for one kind of work')
@@ -359,7 +369,7 @@ def main():
         return preset(a, dev, dtype)
     if a.shape or a.dtype != 'bf16':
         print(product_line(a), flush=True)
-    n, wrong, t0 = repeat(make_jobs(dev, dtype, sizes(a.shape)), 60 if a.seconds is None else a.seconds,
+    n, wrong, t0 = repeat(make_jobs(dev, dtype, sizes(a.shape, a.layout)), 60 if a.seconds is None else a.seconds,
                           a.stop_after, dtype)
     print(f'{"WRONG RESULTS" if wrong else "No wrong result seen"}: {wrong} of {n} products in {time.monotonic() - t0:.1f} s')
     return 5 if wrong else 0
