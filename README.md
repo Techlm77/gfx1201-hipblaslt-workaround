@@ -451,6 +451,15 @@ def bucket(n, per_octave=8, minimum=8):
 With 8 steps per doubling, the padding costs about 6 % on average. In our job it held the process memory flat for
 3 hours, where before it grew about 1.8 GB per hour, for about 5 % of speed.
 
+## How this was made
+
+This workaround, its tools and this README were made with AI assistance. Claude (Anthropic) did the investigation,
+the code and the writing together with the maintainer. Since 26 December 2026 the bulk reading for research, such as
+going through dozens of GitHub threads and web pages, is done locally by
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Qwen team, Alibaba), running on an R9700, and Claude
+checks what it found against the sources before anything is written here. The related bugs under "Known limits" were found that way. Test results
+come from runs on real hardware: ours, unless the text names someone else's report.
+
 ## Files
 
 | File | What it is |
