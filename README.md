@@ -133,7 +133,8 @@ Tested on the same card, PyTorch 2.11.0+rocm7.2, bf16, the same prompts repeated
   10.2), so this bug and this patch do not apply to those two. The same held for image reading: llama.cpp v1.2.0 with
   a quantised Qwen4-35B-A3B and its BF16 vision encoder (`--mmproj`), a long text prompt and a picture, ran no
   hipBLASLt kernel at all, only llama.cpp's own kernels and three rocBLAS kernels, none from the three families
-  (ROCm 10.2, 26 Dec 2026). Fully unquantised (F16 / BF16) LLM weights were not tested.
+  (ROCm 10.2, 26 Dec 2026). Ollama 0.40.26 (ollama-rocm) with qwen3:8b ran no hipBLASLt kernel either. Fully
+  unquantised (F16 / BF16) LLM weights were not tested in these two.
 
 ### What we know about the cause
 
@@ -278,7 +279,7 @@ On one Radeon AI PRO R9700 (32 GB), Arch Linux, kernel 7.3.9, linux-firmware 202
 | A long PyTorch inference job (about 40 minutes of full GPU load) | the same | no hang |
 | Random-size PyTorch sweep, 55,399 workloads | the same | 1,453 different hipBLASLt kernels, none from the hang-prone families |
 | Random-size hipBLASLt sweeps, 147,665 and 74,387 GEMMs | ROCm 10.2 (Arch), patched | about 2,000 different kernels, none from the hang-prone families, no errors |
-| ComfyUI image generation: Qwen-Image 2.1 (INT8 weights), 1024 × 1024, 35 steps, the same seed | PyTorch 2.14.1+rocm7.2 (ComfyUI's own), stock and patched | stock ran 2 kernels from the `MT128x128x32` family, patched ran none (11 hipBLASLt kernels in both); the same picture (average pixel difference 0.09 of 255); patched about 8 % slower (56 s against 52 s) |
+| Real programs: image, video, speech, transcription, LLMs | stock and patched, see [the table below](#real-programs-stock-and-patched) | on the patched tables no program ran a kernel from the three families; no hang, no GPU error |
 | Unsloth's product (see the reports below) as `dy @ w`: `--shape 512,1024,151936 --layout dgrad` | PyTorch 2.11.0+rocm7.2 | stock: 5 wrong in 54 products (0.4 s); patched: 0 in 47,324 (2 minutes); the other order and `x @ w.T`: 0 wrong on both |
 | `--preset all`: 53 sizes from public LLM, image, video, audio and training models, 5 s each | the same | 0 wrong on both, stock (914,442 products) and patched (912,632): the wrong results stay specific to some sizes |
 
@@ -301,6 +302,33 @@ Not tested here: running the ROCm 10.0 and 10.4-nightly tables on a GPU (they ar
 and long runs on ROCm 10.2 (the RX 9070 XT has a
 result from another user: see below). If you try it, please open an issue with what you ran and whether it held, so
 this list can grow.
+
+### Real programs, stock and patched
+
+Each program ran twice: once on the stock tables and once on the patched copy, with the same input and seed, under
+`check_kernels.sh` (which lists every hipBLASLt kernel the program launches). The two outputs were then compared.
+Linux 7.3.11 and PyTorch 2.11.0+rocm7.2 unless noted (26 Dec 2026).
+
+| Program | Stock: kernels from the three families | Patched | Stock against patched output |
+|---|---|---|---|
+| ComfyUI, image: Qwen-Image 2.1 (INT8 weights), 1024 × 1024, 35 steps (kernel 7.3.9, PyTorch 2.14.1+rocm7.2, ComfyUI's own) | 2 (`MT128x128x32`) | 0 | the same picture (average pixel difference 0.09 of 255); patched about 8 % slower (56 s against 52 s) |
+| ComfyUI 0.44.0, video: Wan 2.2 TI2V 5B (fp16), 640 × 352, 33 frames, 15 steps (PyTorch 2.14.1+rocm7.2) | 6 (`MT128x128x32`, mostly fp16) | 0 | the same scene with different fine detail (frames differ by 13 to 15 of 255 on average); patched about 30 % slower (32 s against 24 to 26 s) |
+| Text to speech: Maya1, Qwen3-TTS VoiceDesign | 3 each | 0 | different audio, the same words |
+| Text to speech: VoxCPM2 voice design | 2 | 0 | bit-identical audio |
+| Text to speech: Dia2-2B, Chatterbox-Turbo, Irodori-TTS v5 Small (Japanese) | 0 | 0 | bit-identical audio |
+| Speech recognition: Whisper large-v3 and large-v3-turbo, Parakeet TDT 0.6B v3, Canary 1B v2, Qwen3-ASR 1.7B, Cohere Transcribe 2.0, a 4-second English clip | 2 or 3 each | 0 | the same text from each model |
+| llama.cpp v1.2.0: quantised LLMs and a BF16 vision encoder (ROCm 10.2) | no hipBLASLt kernel at all | | not affected |
+| Ollama 0.40.26 (ollama-rocm, system ROCm 10.2): qwen3:8b, a 2,024-token prompt | no hipBLASLt kernel at all | | not affected |
+
+- **No GPU error or hang in any of these runs.** Each was one short run, so this shows which programs reach the
+  three families, not how often they hang. Most of the PyTorch programs here did reach them.
+- **Different output is not proof of a wrong result.** A different kernel adds the same numbers in a different
+  order. A video model refines its frames over many steps, and a speech model that samples can pick a different
+  sound after a tiny change, so small differences grow. Run again on the same tables, each video came out
+  bit-identical, so the difference comes from the kernels, not from chance. The other way round, a program can run
+  the bad kernels and still give the same output, as VoxCPM2 did: the wrong results appear only at some sizes.
+- Every voice was transcribed again with Whisper: the stock and patched files said the same sentence. The speech
+  runs were timed with the kernel log on, so their times are not compared here.
 
 ### Reports from others
 
