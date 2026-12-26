@@ -358,12 +358,12 @@ Linux 7.3.11 and PyTorch 2.11.0+rocm7.2 unless noted (26 Dec 2026).
   `device wedged, but no recovery needed`, got no reset and stayed stuck until a reboot, as the headless R9700 here did
   on 7.3.11. `check_wrong_results.py` on the stock tables gave wrong products, one of them NaN, and then hung; with the
   patched tables, 0 wrong in 303,255 products and no hang. So Linux 7.4 fixes neither problem.
-- **`check_wrong_results.py` on an RX 9070 XT (gfx1201)**, kernel 7.3.9, PyTorch 2.14.1+rocm7.2
-  ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8062371265)): with the stock tables, 5 wrong
+- **`check_wrong_results.py` on an RX 9070 XT (gfx1201)**, kernel 7.3.9, PyTorch 2.14.1+rocm7.2, reported by
+  Confuzedstuff ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8062371265)): with the stock tables, 5 wrong
   results in 1.2 s, then two runs that hung the GPU with the same messages as here (reboot needed); with the patched
   tables, 0 wrong in 352,809 products and no hang. The wrong values were all with 95 to 97 rows, as here.
-- **LLM inference server, 3× RX 9070 XT (gfx1201)**, kernel 7.3.9, ROCm 10.2 plus a ROCm 7.x library bundle
-  ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8029849741)): no kernel from the three
+- **LLM inference server, 3× RX 9070 XT (gfx1201)**, kernel 7.3.9, ROCm 10.2 plus a ROCm 7.x library bundle, reported
+  by Confuzedstuff ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8029849741)): no kernel from the three
   families was launched, and there were 0 hangs through very long prompts and a request-cancellation soak, at about
   1.8× the speed of their non-hipBLASLt fallback. **But** in two production rollouts, under real traffic, their
   engine produced bursts of non-finite (NaN / inf) outputs, and they rolled back. The cause is not found: it did not
