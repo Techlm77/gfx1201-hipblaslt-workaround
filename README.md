@@ -311,7 +311,8 @@ hung after 36 s (387,520 products) with the same GPU status as the hangs on 7.3.
 amdgpu or MES line in the kernel log while it sat there. So the driver changes in 7.3.10 and 7.3.11 (userptr, SVM,
 TBA/TMA and MES fixes, all also in 7.4) do not remove it; the two clean runs were luck. Nor do they make it recoverable:
 when the stuck process was killed, MES did not answer `REMOVE_QUEUE` or `SUSPEND`, the driver logged "device wedged, but
-no recovery needed", yet the card stayed busy and unusable until a reboot. **The wrong results did not
+no recovery needed", yet the card stayed busy and unusable until a reboot. The same on Linux 7.4.0, on two RX 9070 XT
+(see "Reports from others"). **The wrong results did not
 change either:** the stock tables still gave 5 wrong products in 0.3 s, and the patched tables none. The patch is still
 needed, for the hangs and for correct results.
 
@@ -349,6 +350,14 @@ Linux 7.3.11 and PyTorch 2.11.0+rocm7.2 unless noted (26 Dec 2026).
 
 ### Reports from others
 
+- **Forced hang and wrong results on 2× RX 9070 XT (gfx1201), kernel 7.4.0** (7.4.0-5-cachyos, MES `0x97`, PyTorch
+  2.14.1+rocm7.2), reported by Confuzedstuff
+  ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8093401351)): `tools/hang_ab.py` on the stock
+  tables hung with both evictors on both cards (`copyonly` after about 20,200 and 160 products, `svmfree` after about
+  2,120). The card driving a display logged a GPU hang, got a MODE1 reset and recovered; the headless card logged
+  `device wedged, but no recovery needed`, got no reset and stayed stuck until a reboot, as the headless R9700 here did
+  on 7.3.11. `check_wrong_results.py` on the stock tables gave wrong products, one of them NaN, and then hung; with the
+  patched tables, 0 wrong in 303,255 products and no hang. So Linux 7.4 fixes neither problem.
 - **`check_wrong_results.py` on an RX 9070 XT (gfx1201)**, kernel 7.3.9, PyTorch 2.14.1+rocm7.2
   ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8062371265)): with the stock tables, 5 wrong
   results in 1.2 s, then two runs that hung the GPU with the same messages as here (reboot needed); with the patched
