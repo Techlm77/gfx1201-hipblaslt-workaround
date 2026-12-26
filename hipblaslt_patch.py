@@ -12,8 +12,10 @@ What this does (the installed library is never modified):
     selection tables (TensileLibrary_*_gfx1201.dat or .dat.zlib) that point to a bad kernel;
   * in those tables, every selection entry that names a bad kernel is repointed to the nearest entry (log distance
     over the problem sizes M, N, batch, K) in the same table whose kernel is not bad and accepts the same problems
-    (same predicates, leaving out the limits that only depend on the tile size). The bad kernels stay in the
-    solution list, but no table entry selects them any more.
+    (same predicates, leaving out the limits that only depend on the tile size). Newer libraries also have
+    candidate lists (Prediction rows, ranked per problem by hipBLASLt): a bad candidate is dropped when a compatible
+    good one stays in the list, else it is replaced by the compatible good kernel with the nearest tile size. The
+    bad kernels stay in the solution list, but no table entry selects them any more.
 Use it by pointing hipBLASLt at OUT:   export HIPBLASLT_TENSILE_LIBPATH=/path/to/OUT
 Undo: unset HIPBLASLT_TENSILE_LIBPATH (and delete OUT). Rebuild OUT after every ROCm or PyTorch update
 (--verify tells you when the stock tables have changed).
@@ -41,7 +43,7 @@ try:
 except ImportError as e:  # pragma: no cover
     sys.exit(f'{e}: install them first, e.g.  python3 -m pip install numpy msgpack')
 
-VERSION = '1.0'
+VERSION = '1.1'
 BAD = re.compile(r'_MT(128x128x32|32x32x128|16x32x256)_')
 TILE_LIMITS = {'WorkgroupNumberCheck', 'BufferLoadOffsetLimitCheck', 'BufferLoadOffsetLimitCheck_Beta',
                'BufferStoreOffsetLimitCheck'}
@@ -121,14 +123,33 @@ def sha256(path):
 
 # --- the patch -------------------------------------------------------------------------------------------------
 
+def always_passes(q):
+    """ClusterDimCheck (ROCm 10.0 tables; gone from 10.1 on) has the value [tile M, tile N, GSU, cluster x,
+    cluster y] and checks that the work-group counts are multiples of the cluster size. With a 1 x 1 cluster, the
+    only kind on gfx1201, it accepts every problem, so it says nothing about which problems a kernel takes."""
+    v = q.get('value')
+    return q['type'] == 'ClusterDimCheck' and isinstance(v, list) and len(v) == 5 and v[3] == 1 and v[4] == 1
+
+
+def preds(sol):
+    """The solution's predicates, without the limits that only depend on its tile size and checks that always pass."""
+    return [q for q in sol['problemPredicate']['value'] if q['type'] not in TILE_LIMITS and not always_passes(q)]
+
+
 def compat_key(sol):
-    """The solution's predicates without the limits that only depend on its tile size."""
-    keep = [q for q in sol['problemPredicate']['value'] if q['type'] not in TILE_LIMITS]
-    return json.dumps([sol['problemPredicate']['type'], keep], sort_keys=True)
+    return json.dumps([sol['problemPredicate']['type'], preds(sol)], sort_keys=True)
 
 
 def logkey(k):
     return np.log2(np.asarray(k, dtype=np.float64) + 1.0)
+
+
+def point(key, ranged):
+    """A table key as a point for the nearest-entry search. RangeMatching keys (newer libraries) are
+    [M min, M max, N min, N max, batch min, batch max, K min, K max], with -1 for no limit."""
+    if not ranged:
+        return key
+    return [(0 if j % 2 == 0 else 1 << 32) if v == -1 else v for j, v in enumerate(key)]
 
 
 def tile(name):
@@ -136,11 +157,17 @@ def tile(name):
     return m.group(1) if m else '?'
 
 
+def tile_dims(name):
+    """log2 of the macro tile (M, N, depth) in a kernel name; far away from every tile when the name has none."""
+    m = re.search(r'_MT(\d+)x(\d+)x(\d+)_', name)
+    return logkey([int(x) for x in m.groups()]) if m else np.full(3, 1e6)
+
+
 def covers(cand, bad, multiples=False):
     """True if cand accepts every problem bad accepts (tile-size limits left out). With multiples, a kernel that
     needs the summed size K to be a multiple of 32 also covers one that needs a multiple of 128 (pass 3)."""
-    a = {q['type']: q.get('value') for q in cand['problemPredicate']['value'] if q['type'] not in TILE_LIMITS}
-    b = {q['type']: q.get('value') for q in bad['problemPredicate']['value'] if q['type'] not in TILE_LIMITS}
+    a = {q['type']: q.get('value') for q in preds(cand)}
+    b = {q['type']: q.get('value') for q in preds(bad)}
     if cand['problemPredicate']['type'] != bad['problemPredicate']['type'] or set(a) != set(b):
         return False
     for k, bv in b.items():
@@ -171,39 +198,99 @@ def bad_entries(d):
     return found
 
 
+def is_list(r):
+    """A Prediction row: its table is a plain list of candidate solution indices, not {key, index} entries."""
+    return all(isinstance(e, int) for e in r['library']['table'])
+
+
+def patch_list(r, sols, bad, ck, covering, used, stats):
+    """A Prediction row's candidate list. hipBLASLt ranks the candidates for each problem (Origami model) and takes
+    the best one whose predicates accept the problem; the list needs no order and must not be empty. A bad candidate
+    is dropped when a good candidate that accepts the same problems stays in the list; otherwise it is replaced by
+    the good kernel of this file with the same (else looser) predicates and the nearest tile size."""
+    table = r['library']['table']
+    good_here = [i for i in table if i not in bad]
+    out = []; changed = False
+    for i in table:
+        if i not in bad:
+            out.append(i)
+            continue
+        stats['bad_entries'] += 1
+        if any(j in covering(i, True) for j in good_here):
+            stats['from:' + tile(sols[i]['name'])] += 1
+            stats['list_candidate_dropped'] += 1
+            changed = True
+            continue
+        cands = [j for j in used if ck[j] == ck[i]] or sorted(covering(i, False)) or sorted(covering(i, True))
+        if not cands:
+            stats['no_replacement'] += 1
+            out.append(i)
+            continue
+        want = tile_dims(sols[i]['name'])
+        new = min(cands, key=lambda j: (float(((tile_dims(sols[j]['name']) - want) ** 2).sum()), j))
+        stats['from:' + tile(sols[i]['name'])] += 1
+        stats['to:' + tile(sols[new]['name'])] += 1
+        stats['list_candidate_replaced'] += 1
+        if new not in table and new not in out:
+            out.append(new)
+        changed = True
+    r['library']['table'] = out
+    return changed
+
+
 def patch_table(d, stats):
     sols = {s['index']: s for s in d['solutions']}
     bad = {i for i, s in sols.items() if BAD.search(s['name'])}
     if not bad:
         return False
     ck = {i: compat_key(s) for i, s in sols.items()}
-    # candidate pool: every good entry of every Matching table in this file, grouped by compat key
+    # candidate pool: every good entry of every Matching table in this file, grouped by compat key (and key length:
+    # RangeMatching keys have 8 numbers, the others 4)
     pool = collections.defaultdict(list)
     for r in d['library']['rows']:
+        if is_list(r):
+            continue
+        ranged = r['library'].get('distance') == 'Range'
         for e in r['library']['table']:
             if e['index'] not in bad:
-                pool[ck[e['index']]].append((e['key'], e['index']))
+                pool[(ck[e['index']], len(e['key']))].append((point(e['key'], ranged), e['index']))
     pool_np = {c: (np.stack([logkey(k) for k, _ in v]), np.array([i for _, i in v])) for c, v in pool.items()}
     good_entries = [(k, i) for v in pool.values() for k, i in v]
+    used = sorted({i for r in d['library']['rows'] for i in
+                   (r['library']['table'] if is_list(r) else [e['index'] for e in r['library']['table']])} - bad)
+    cover_cache = {}
+
+    def covering(b, multiples):   # the good kernels that accept every problem solution b accepts
+        if (b, multiples) not in cover_cache:
+            cover_cache[(b, multiples)] = {i for i in used if covers(sols[i], sols[b], multiples)}
+        return cover_cache[(b, multiples)]
+
     changed = False
     for r in d['library']['rows']:
+        if is_list(r):
+            changed |= patch_list(r, sols, bad, ck, covering, used, stats)
+            continue
+        ranged = r['library'].get('distance') == 'Range'
         keep = []
         for e in r['library']['table']:
             if e['index'] not in bad:
                 keep.append(e)
                 continue
             stats['bad_entries'] += 1
-            c = ck[e['index']]
+            c = (ck[e['index']], len(e['key']))
+            here = logkey(point(e['key'], ranged))
             if c in pool_np:   # pass 1: a good kernel with exactly the same predicates
                 keys, idx = pool_np[c]
-                new = int(idx[int(np.argmin(((keys - logkey(e['key'])) ** 2).sum(axis=1)))])
+                new = int(idx[int(np.argmin(((keys - here) ** 2).sum(axis=1)))])
             else:              # pass 2: a good kernel whose predicates are equal or looser
-                cands = [(k, i) for k, i in good_entries if covers(sols[i], sols[e['index']])]
+                cov = covering(e['index'], False)
+                cands = [(k, i) for k, i in good_entries if len(k) == c[1] and i in cov]
                 if not cands:  # pass 3: also accept a kernel whose K multiple divides the bad kernel's
-                    cands = [(k, i) for k, i in good_entries if covers(sols[i], sols[e['index']], multiples=True)]
+                    cov = covering(e['index'], True)
+                    cands = [(k, i) for k, i in good_entries if len(k) == c[1] and i in cov]
                     stats['pass3_k_multiple'] += bool(cands)
                 if cands:
-                    dist = ((np.stack([logkey(k) for k, _ in cands]) - logkey(e['key'])) ** 2).sum(axis=1)
+                    dist = ((np.stack([logkey(k) for k, _ in cands]) - here) ** 2).sum(axis=1)
                     new = cands[int(np.argmin(dist))][1]
                     stats['pass2_looser'] += 1
                 elif r['predicate']['type'] == 'EqualityMatching':
@@ -307,7 +394,8 @@ def build(stock, arch, out, copy):
         print(f'{len(left)} entr{"y" if len(left) == 1 else "ies"} had no compatible replacement and still select a '
               'hang-prone kernel (listed in hipblaslt_patch-manifest.json):')
         for x in left[:10]:
-            print(f'  {x["table"]}  sizes {x["key"]}  MT{x["family"]}')
+            where = 'candidate list' if x['key'] is None else f'sizes {x["key"]}'
+            print(f'  {x["table"]}  {where}  MT{x["family"]}')
     print(f'\nNow:  export HIPBLASLT_TENSILE_LIBPATH={out}')
     return 0
 

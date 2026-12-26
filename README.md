@@ -31,7 +31,9 @@ They are still selected in the newest libraries checked here. Table entries that
 | Library | MT128x128x32 | MT32x32x128 | MT16x32x256 |
 |---|---|---|---|
 | hipBLASLt in the PyTorch 2.11 ROCm 7.2 wheel | 18,034 | 4,587 | 0 |
+| hipBLASLt from ROCm 10.0 (AMD's Python wheels, as used by PyTorch 2.15) | 139,341 | 8,163 | 3,986 |
 | hipBLASLt from ROCm 10.2 (Arch Linux packages) | 139,175 | 8,145 | 3,959 |
+| hipBLASLt from AMD's ROCm 10.4 nightly of 25 Dec 2026 (Python wheels) | 81,482 | 3,129 | 3,722 |
 
 Anything that ends up in hipBLASLt can hit them: PyTorch (training and inference), and libraries that use rocBLAS,
 which hands many gfx1201 GEMMs to hipBLASLt.
@@ -152,8 +154,10 @@ errors. `check_kernels.sh` (below) shows which kernels a workload uses.
 
 `hipblaslt_patch.py` makes a **copy** of hipBLASLt's gfx1201 kernel-selection tables in which no entry selects a
 kernel from those families. Each such entry is pointed at the nearest entry (by problem size) in the same table whose
-kernel accepts the same problems. Every other file is a symlink to your installed library. You then point hipBLASLt at
-the copy with `HIPBLASLT_TENSILE_LIBPATH`.
+kernel accepts the same problems. Newer libraries also have short lists of candidate kernels that hipBLASLt ranks for
+each problem; a hang-prone kernel is taken out of such a list when another kernel in it accepts the same problems.
+Every other file is a symlink to your installed library. You then point hipBLASLt at the copy with
+`HIPBLASLT_TENSILE_LIBPATH`.
 
 The hang-prone kernels are still in the library; they just never get picked. The replacements are tuned kernels
 from the same tables. The cost against stock depends on the workload (about 15 % on LLM prompt processing, see above); our training job ran about 4× faster than on the
@@ -181,7 +185,7 @@ export HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched
 `extop_gfx1201.co` files. That is how Unsloth (see the reports below) tells builds that include
 [rocm-libraries#16097](https://github.com/ROCm/rocm-libraries/pull/16097) (gfx12 register hazard waits, merged
 24 Nov 2026) from older ones. It only dates the build: it is **not** a sign that the hangs or wrong results are fixed.
-Both libraries in the table above have none.
+The 10.4 nightly in the table above has them; the other libraries there have none.
 
 Which library gets patched:
 
@@ -306,8 +310,8 @@ this list can grow.
 
 ## Known limits
 
-- **One table entry has no safe replacement**, in both libraries: an FP8 × FP8 → BF8 GEMM with bias, near
-  M = 4096, N = 832, K = 4096. `--scan` and the build output name it; ordinary fp32 / fp16 / bf16 work is fully
+- **One table entry has no safe replacement**, in every library in the table above: an FP8 × FP8 → BF8 GEMM with
+  bias, near M = 4096, N = 832, K = 4096. The build output names it; ordinary fp32 / fp16 / bf16 work is fully
   covered.
 - **Only these three kernel families.** If a different kernel turns out to hang, this does not cover it.
 - **Only the default pick.** The patch changes which kernel hipBLASLt *selects* for a problem. Tools that time
