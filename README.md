@@ -130,7 +130,10 @@ Tested on the same card, PyTorch 2.11.0+rocm7.2, bf16, the same prompts repeated
 - **The patch has a cost:** prompt processing was about 15 % slower than stock with both models. Generation speed was
   about the same.
 - **llama.cpp with quantised models did not use hipBLASLt at all** here (Qwen3-0.6B Q8_0 and Qwen3-8B Q4_K_M, ROCm
-  10.2), so this bug and this patch do not apply to those two. Unquantised (F16 / BF16) models were not tested.
+  10.2), so this bug and this patch do not apply to those two. The same held for image reading: llama.cpp v1.2.0 with
+  a quantised Qwen4-35B-A3B and its BF16 vision encoder (`--mmproj`), a long text prompt and a picture, ran no
+  hipBLASLt kernel at all, only llama.cpp's own kernels and three rocBLAS kernels, none from the three families
+  (ROCm 10.2, 26 Dec 2026). Fully unquantised (F16 / BF16) LLM weights were not tested.
 
 ### What we know about the cause
 
@@ -236,8 +239,10 @@ loads. Setting the variable from inside a program that is already running was no
   `[Service]` section (`systemctl edit <service>`) and restart the service. systemd does not expand `~`, so give
   the full path. Not tested here.
 - **llama.cpp and Ollama:** in our test, llama.cpp with quantised models did not use hipBLASLt at all (Qwen3-0.6B
-  Q8_0 and Qwen3-8B Q4_K_M, ROCm 10.2), so the variable changes nothing there. F16 / BF16 models were not tested,
-  and Ollama was not tested. `check_kernels.sh` (below) shows whether a program uses hipBLASLt.
+  Q8_0 and Qwen3-8B Q4_K_M, ROCm 10.2), and neither did a BF16 vision encoder reading a picture (llama.cpp v1.2.0),
+  so the variable changes nothing there. That was with ROCm 10.2's rocBLAS: other ROCm versions can route rocBLAS
+  work to hipBLASLt (PyTorch's 7.2 rocBLAS did here), so check yours. Fully F16 / BF16 LLM weights and Ollama were
+  not tested. `check_kernels.sh` (below) shows whether a program uses hipBLASLt.
 
 To check sizes like those of your kind of work, run `python3 check_wrong_results.py --preset <kind>` (`llm`,
 `image`, `video`, `audio`, `training` or `all`), once without the variable and once with it. It can hang the GPU on
