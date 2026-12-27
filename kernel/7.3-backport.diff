@@ -1,5 +1,5 @@
 # Linux 7.3.x backport of the MES12 queue-reset fix (same change; 7.3 has no is_kq argument).
-# Upstream submission: https://lore.kernel.org/all/20261227-fix3-staging-v1-1-98ef9734d22e@proton.me/
+# Upstream submission: https://lore.kernel.org/all/20261227-fix3-staging-v2-1-c1710869358a@proton.me/
 # Applies to v7.3.11 with: patch -p1 < 7.3-backport.diff
 diff --git a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
 index bb9892d1b..2e8c9d8ec 100644

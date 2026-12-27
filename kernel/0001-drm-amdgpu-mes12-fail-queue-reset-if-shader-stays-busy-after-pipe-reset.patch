@@ -1,6 +1,6 @@
-From 078d216daa08b0f95a5d83cd8a8e84fa9cb781b8 Mon Sep 17 00:00:00 2001
-From: Techlm77 <dominicy77@proton.me>
-Date: Sun, 27 Dec 2026 02:13:03 +0000
+From b02e8857b52fc2aea43543b7a1e548dd63983824 Mon Sep 17 00:00:00 2001
+From: Dominic Jackson Young <dominicy77@proton.me>
+Date: Sun, 27 Dec 2026 02:34:55 +0000
 Subject: [PATCH] drm/amdgpu/mes12: fail queue reset if shader stays busy after
  pipe reset
 
@@ -38,7 +38,7 @@ Fixes: 913c0d83be57 ("drm/amdgpu/mes12: enable compute MMIO pipe reset")
 Closes: https://github.com/ROCm/TheRock/issues/10783
 Cc: stable@vger.kernel.org
 Assisted-by: Claude:claude-opus-5-5 umr
-Signed-off-by: Techlm77 <dominicy77@proton.me>
+Signed-off-by: Dominic Jackson Young <dominicy77@proton.me>
 ---
  drivers/gpu/drm/amd/amdgpu/mes_v12_0.c | 45 ++++++++++++++++++++++----
  1 file changed, 39 insertions(+), 6 deletions(-)

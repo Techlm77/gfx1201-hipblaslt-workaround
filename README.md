@@ -457,7 +457,7 @@ What helps:
   root only). Here it brought a wedged R9700 back in 2 s on 7.3.11, after which it ran normally. Everything on that
   card is lost, and a forced reset can fail and need a reboot, so save your work first.
 - **A driver fix is on the amd-gfx list:**
-  [drm/amdgpu/mes12: fail queue reset if shader stays busy after pipe reset](https://lore.kernel.org/all/20261227-fix3-staging-v1-1-98ef9734d22e@proton.me/)
+  [drm/amdgpu/mes12: fail queue reset if shader stays busy after pipe reset](https://lore.kernel.org/all/20261227-fix3-staging-v2-1-c1710869358a@proton.me/)
   ([`kernel/`](kernel/)). After the pipe reset it waits for the shader pipeline to go idle and, if it does not,
   lets the driver do the full reset itself. On 7.3.11 with the fix (`kernel/7.3-backport.diff`), 4 forced hangs out
   of 4 recovered by themselves (MODE1 reset, then normal work), where the same kernel without it stays wedged. Until
