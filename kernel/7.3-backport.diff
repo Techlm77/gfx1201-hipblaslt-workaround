@@ -1,42 +1,110 @@
-# Linux 7.3.x backport of the MES12 queue-reset fix (same change; 7.3 has no is_kq argument).
-# Upstream submission: https://lore.kernel.org/all/20261227-fix3-staging-v2-1-c1710869358a@proton.me/
+# Linux 7.3.x backport of the amdgpu wedge fix (v3; same change, 7.3 has no is_kq argument).
+# Upstream submission: https://lore.kernel.org/all/20261227-fix3-staging-v3-1-239931545192@proton.me/
 # Applies to v7.3.11 with: patch -p1 < 7.3-backport.diff
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
+index a6f95ff47..23e8c25c1 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
+@@ -2354,6 +2354,7 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev,
+ 	int ring_err;
+ 
+ 	guard(mutex)(&adev->gfx.mec.reset_mutex);
++	adev->mes.pipe_reset_needs_check = false;
+ 	/* stop the drm schedulers for all compute queues */
+ 	amdgpu_gfx_reset_stop_compute_scheds(adev, ring);
+ 	/* suspend all will determine which queues are hung.
+@@ -2420,6 +2421,20 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev,
+ 			goto out;
+ 	}
+ 
++	/*
++	 * A queue reset that had to fall back to a pipe reset may have left the
++	 * hung work in the shader pipeline. Check once all hung queues have been
++	 * reset, and fail so that the caller does a full GPU reset.
++	 */
++	if (adev->mes.pipe_reset_needs_check) {
++		adev->mes.pipe_reset_needs_check = false;
++		if (adev->mes.funcs->check_pipe_reset) {
++			r = adev->mes.funcs->check_pipe_reset(&adev->mes);
++			if (r)
++				goto out;
++		}
++	}
++
+ 	/* MES doesn't detect any hung queue but we have a known bad queue
+ 	 * and it is not KCQ
+ 	 */
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_mes.h b/drivers/gpu/drm/amd/amdgpu/amdgpu_mes.h
+index 977c057dc..a6ba03bb8 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_mes.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_mes.h
+@@ -86,6 +86,8 @@ struct amdgpu_mes {
+ 	uint32_t			kiq_version;
+ 	uint32_t			fw_version[AMDGPU_MAX_MES_PIPES];
+ 	bool                            enable_legacy_queue_map;
++	/* a compute queue reset fell back to a pipe reset; see check_pipe_reset */
++	bool				pipe_reset_needs_check;
+ 
+ 	uint32_t                        total_max_queue;
+ 	uint32_t                        max_doorbell_slices;
+@@ -448,6 +450,8 @@ struct amdgpu_mes_funcs {
+ 	int (*reset_hw_queue)(struct amdgpu_mes *mes,
+ 			      struct mes_reset_queue_input *input);
+ 
++	int (*check_pipe_reset)(struct amdgpu_mes *mes);
++
+ 	int (*detect_and_reset_hung_queues)(struct amdgpu_mes *mes,
+ 			      struct mes_detect_and_reset_queue_input *input);
+ 
 diff --git a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
-index bb9892d1b..2e8c9d8ec 100644
+index bb9892d1b..8c4162c74 100644
 --- a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
 +++ b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
-@@ -1095,6 +1095,30 @@ static void mes_v12_0_enable_unmapped_doorbell_handling(
+@@ -23,6 +23,7 @@
+ 
+ #include <linux/firmware.h>
+ #include <linux/module.h>
++#include <linux/iopoll.h>
+ #include "amdgpu.h"
+ #include "gfx_v12_0.h"
+ #include "soc15_common.h"
+@@ -1095,6 +1096,35 @@ static void mes_v12_0_enable_unmapped_doorbell_handling(
  	WREG32_SOC15(GC, 0, regCP_UNMAPPED_DOORBELL, data);
  }
  
 +/*
-+ * When the HQD of a compute queue cannot be dequeued, the pipe reset restarts
-+ * the MEC but does not clear work the queue left in the shader pipeline: a
-+ * memory request of the hung queue can keep TA and SPI busy with no wave left,
-+ * and every later queue hangs behind it. Wait up to usec_timeout for TA and
-+ * SPI to go idle and report whether they did.
++ * After a compute queue could not be dequeued, its MEC pipe is reset. That
++ * restarts the MEC but does not clear work the queue left in the shader
++ * pipeline: a memory request of the hung queue can keep TA and SPI busy with
++ * no wave left, and every later queue hangs behind it. Called once all hung
++ * queues have been reset: wait up to usec_timeout for TA and SPI to go idle.
 + */
-+static bool mes_v12_0_shader_idle(struct amdgpu_device *adev)
++static int mes_v12_0_check_pipe_reset(struct amdgpu_mes *mes)
 +{
++	struct amdgpu_device *adev = mes->adev;
 +	const u32 busy = GRBM_STATUS__TA_BUSY_MASK | GRBM_STATUS__SPI_BUSY_MASK;
-+	u32 status = 0;
-+	int i;
++	u32 reg = SOC15_REG_OFFSET(GC, 0, regGRBM_STATUS);
++	u32 status;
++	int r;
 +
-+	for (i = 0; i < adev->usec_timeout; i++) {
-+		status = RREG32_SOC15(GC, 0, regGRBM_STATUS);
-+		if (!(status & busy))
-+			return true;
-+		udelay(1);
-+	}
-+	dev_err(adev->dev, "shader still busy after pipe reset, GRBM_STATUS 0x%08x\n",
-+		status);
-+	return false;
++	/* keep GC powered and its clocks ungated while it is read */
++	amdgpu_gfx_off_ctrl(adev, false);
++	amdgpu_gfx_rlc_enter_safe_mode(adev, 0);
++	r = read_poll_timeout(RREG32_NO_KIQ, status, !(status & busy),
++			      100, adev->usec_timeout, false, reg);
++	amdgpu_gfx_rlc_exit_safe_mode(adev, 0);
++	amdgpu_gfx_off_ctrl(adev, true);
++	if (r)
++		dev_err(adev->dev,
++			"shader still busy after compute pipe reset, GRBM_STATUS 0x%08x\n",
++			status);
++	return r;
 +}
 +
  static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
  				    struct mes_reset_queue_input *input)
  {
-@@ -1105,11 +1129,20 @@ static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
+@@ -1105,11 +1135,19 @@ static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
  		int r = mes_v12_0_reset_queue_mmio(mes, input->queue_type,
  						   input->me_id, input->pipe_id,
  						   input->queue_id, input->vmid);
@@ -51,14 +119,21 @@ index bb9892d1b..2e8c9d8ec 100644
 +					      input->me_id, input->pipe_id,
 +					      input->queue_id, input->vmid);
 +		/*
-+		 * The queue could not be dequeued. If the shader pipeline does
-+		 * not drain after the pipe reset, the reset did not recover the
-+		 * queue: fail, so that the caller escalates to a full GPU reset.
++		 * The queue could not be dequeued. The pipe reset restarts
++		 * the MEC but may leave the queue's work stuck in the shader:
++		 * have it checked once all hung queues have been reset.
 +		 */
-+		if (!r && input->queue_type == AMDGPU_RING_TYPE_COMPUTE &&
-+		    !mes_v12_0_shader_idle(mes->adev))
-+			r = -ETIMEDOUT;
++		if (!r && input->queue_type == AMDGPU_RING_TYPE_COMPUTE)
++			mes->pipe_reset_needs_check = true;
 +		return r;
  	}
  
  	memset(&mes_reset_queue_pkt, 0, sizeof(mes_reset_queue_pkt));
+@@ -1218,6 +1256,7 @@ static const struct amdgpu_mes_funcs mes_v12_0_funcs = {
+ 	.resume_gang = mes_v12_0_resume_gang,
+ 	.misc_op = mes_v12_0_misc_op,
+ 	.reset_hw_queue = mes_v12_0_reset_hw_queue,
++	.check_pipe_reset = mes_v12_0_check_pipe_reset,
+ 	.invalidate_tlbs_pasid = mes_v12_0_inv_tlbs_pasid,
+ 	.detect_and_reset_hung_queues = mes_v12_0_detect_and_reset_hung_queues,
+ };

@@ -457,11 +457,12 @@ What helps:
   root only). Here it brought a wedged R9700 back in 2 s on 7.3.11, after which it ran normally. Everything on that
   card is lost, and a forced reset can fail and need a reboot, so save your work first.
 - **A driver fix is on the amd-gfx list:**
-  [drm/amdgpu/mes12: fail queue reset if shader stays busy after pipe reset](https://lore.kernel.org/all/20261227-fix3-staging-v2-1-c1710869358a@proton.me/)
-  ([`kernel/`](kernel/)). After the pipe reset it waits for the shader pipeline to go idle and, if it does not,
-  lets the driver do the full reset itself. On 7.3.11 with the fix (`kernel/7.3-backport.diff`), 4 forced hangs out
-  of 4 recovered by themselves (MODE1 reset, then normal work), where the same kernel without it stays wedged. Until
-  it is merged, it means building your own kernel. Discussion in
+  [drm/amdgpu: escalate if shader stays busy after a compute pipe reset](https://lore.kernel.org/all/20261227-fix3-staging-v3-1-239931545192@proton.me/)
+  ([`kernel/`](kernel/)). When a queue reset has to fall back to a pipe reset, it checks, once all hung queues have
+  been reset, that the shader pipeline goes idle; if it does not, the driver does the full reset itself. On 7.3.11
+  with the fix (`kernel/7.3-backport.diff`), 6 forced hangs out of 6 recovered by themselves (MODE1 reset, then
+  normal work; 5 with the first version of the check, 1 with the current one), where the same kernel without it
+  stays wedged. Until it is merged, it means building your own kernel. Discussion in
   [ROCm/TheRock#10783](https://github.com/ROCm/TheRock/issues/10783).
 
 ## Host freezes with MoE weights in host RAM (a general tip)
