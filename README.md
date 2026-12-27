@@ -437,17 +437,32 @@ Without the patch, or with a kernel family it does not cover, a hang ends in one
   deactivate`), and it logs `[drm] device wedged, but no recovery needed`. No full reset follows: the GPU stays at
   100 % busy and every new GPU program hangs too. Seen with and without a display on the card: the R9700 here (no
   display) on 7.3.9, 7.3.11 and AMD's development branch (amd-staging-drm-next, December 2026) with and without a
-  proposed amdkfd fix, and two RX 9070 XT on 7.4.0, one of them driving a display. Only a reboot brought them back.
+  proposed amdkfd fix, and two RX 9070 XT on 7.4.0, one of them driving a display. Without a fix, only a reboot or
+  a forced reset (below) brings the card back.
+
+Why the card stays wedged: when a queue cannot be dequeued, the driver resets that queue's compute pipe and, since
+Linux 7.3 (commit `913c0d83be57`, "drm/amdgpu/mes12: enable compute MMIO pipe reset"), counts that as success. But a
+memory request of the hung queue stays stuck in the shader pipeline (`GRBM_STATUS 0xa840782c`: `TA_BUSY`, `SPI_BUSY`,
+`CP_BUSY`, with no wave and no process left), so every later queue hangs behind it. Before 7.3 the same failure fell
+through to a full GPU reset.
 
 What helps:
 
 - **Use the patched tables.** They keep hipBLASLt off the kernels that start these hangs.
 - **Save or checkpoint long jobs often**, and watch for progress stopping (a step counter or heartbeat file that
   stops changing): a wedged card raises no error by itself.
-- **On a wedged card, reboot** instead of starting more GPU programs, which only hang as well.
-- The driver side is tracked in [ROCm/TheRock#10783](https://github.com/ROCm/TheRock/issues/10783), including
-  [the test of the proposed fix](https://github.com/ROCm/TheRock/issues/10783#issuecomment-8106508722) with
-  `tools/hang_ab.py`.
+- **On a wedged card, force a full reset of that card**, or reboot; don't start more GPU programs on it, they only
+  hang as well. `sudo bash tools/gpu_reset.sh` lists your AMD cards and their PCI addresses, and `sudo bash
+  tools/gpu_reset.sh 0000:03:00.0` resets that one card through the driver's `amdgpu_gpu_recover` switch (debugfs,
+  root only). Here it brought a wedged R9700 back in 2 s on 7.3.11, after which it ran normally. Everything on that
+  card is lost, and a forced reset can fail and need a reboot, so save your work first.
+- **A driver fix is on the amd-gfx list:**
+  [drm/amdgpu/mes12: fail queue reset if shader stays busy after pipe reset](https://lore.kernel.org/all/20261227-fix3-staging-v1-1-98ef9734d22e@proton.me/)
+  ([`kernel/`](kernel/)). After the pipe reset it waits for the shader pipeline to go idle and, if it does not,
+  lets the driver do the full reset itself. On 7.3.11 with the fix (`kernel/7.3-backport.diff`), 4 forced hangs out
+  of 4 recovered by themselves (MODE1 reset, then normal work), where the same kernel without it stays wedged. Until
+  it is merged, it means building your own kernel. Discussion in
+  [ROCm/TheRock#10783](https://github.com/ROCm/TheRock/issues/10783).
 
 ## Host freezes with MoE weights in host RAM (a general tip)
 
@@ -529,5 +544,7 @@ come from runs on real hardware: ours, unless the text names someone else's repo
 | `tools/torch_sweep.py` | random-size PyTorch GEMM workload |
 | `tools/gemm_sweep.cpp` | random-size hipBLASLt GEMM workload without PyTorch |
 | `tools/hang_ab.py` | the forced-hang reproducer (one kernel in a loop, queues evicted alongside) |
+| `tools/gpu_reset.sh` | forces a full reset of one wedged amdgpu card (root) |
+| `kernel/` | the driver fix as sent to amd-gfx, and a plain diff for Linux 7.3.x |
 
 MIT licence. Use at your own risk: this edits which kernel hipBLASLt chooses, not the kernels themselves.

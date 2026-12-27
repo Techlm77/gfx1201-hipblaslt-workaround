@@ -1,0 +1,64 @@
+# Linux 7.3.x backport of the MES12 queue-reset fix (same change; 7.3 has no is_kq argument).
+# Upstream submission: https://lore.kernel.org/all/20261227-fix3-staging-v1-1-98ef9734d22e@proton.me/
+# Applies to v7.3.11 with: patch -p1 < 7.3-backport.diff
+diff --git a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
+index bb9892d1b..2e8c9d8ec 100644
+--- a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
+@@ -1095,6 +1095,30 @@ static void mes_v12_0_enable_unmapped_doorbell_handling(
+ 	WREG32_SOC15(GC, 0, regCP_UNMAPPED_DOORBELL, data);
+ }
+ 
++/*
++ * When the HQD of a compute queue cannot be dequeued, the pipe reset restarts
++ * the MEC but does not clear work the queue left in the shader pipeline: a
++ * memory request of the hung queue can keep TA and SPI busy with no wave left,
++ * and every later queue hangs behind it. Wait up to usec_timeout for TA and
++ * SPI to go idle and report whether they did.
++ */
++static bool mes_v12_0_shader_idle(struct amdgpu_device *adev)
++{
++	const u32 busy = GRBM_STATUS__TA_BUSY_MASK | GRBM_STATUS__SPI_BUSY_MASK;
++	u32 status = 0;
++	int i;
++
++	for (i = 0; i < adev->usec_timeout; i++) {
++		status = RREG32_SOC15(GC, 0, regGRBM_STATUS);
++		if (!(status & busy))
++			return true;
++		udelay(1);
++	}
++	dev_err(adev->dev, "shader still busy after pipe reset, GRBM_STATUS 0x%08x\n",
++		status);
++	return false;
++}
++
+ static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
+ 				    struct mes_reset_queue_input *input)
+ {
+@@ -1105,11 +1129,20 @@ static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
+ 		int r = mes_v12_0_reset_queue_mmio(mes, input->queue_type,
+ 						   input->me_id, input->pipe_id,
+ 						   input->queue_id, input->vmid);
+-		if (r)
+-			return mes_v12_0_reset_pipe_mmio(mes, input->queue_type,
+-							 input->me_id, input->pipe_id,
+-							 input->queue_id, input->vmid);
+-		return 0;
++		if (!r)
++			return 0;
++		r = mes_v12_0_reset_pipe_mmio(mes, input->queue_type,
++					      input->me_id, input->pipe_id,
++					      input->queue_id, input->vmid);
++		/*
++		 * The queue could not be dequeued. If the shader pipeline does
++		 * not drain after the pipe reset, the reset did not recover the
++		 * queue: fail, so that the caller escalates to a full GPU reset.
++		 */
++		if (!r && input->queue_type == AMDGPU_RING_TYPE_COMPUTE &&
++		    !mes_v12_0_shader_idle(mes->adev))
++			r = -ETIMEDOUT;
++		return r;
+ 	}
+ 
+ 	memset(&mes_reset_queue_pkt, 0, sizeof(mes_reset_queue_pkt));
