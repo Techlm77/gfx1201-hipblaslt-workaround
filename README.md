@@ -18,8 +18,8 @@ amdgpu 0000:03:00.0: GPU mode1 reset
 amdgpu 0000:03:00.0: VRAM is lost due to GPU reset!
 ```
 
-On a card that drives no display, the log can instead end with `[drm] device wedged, but no recovery needed`, and the
-card stays stuck until a reboot: see "If the GPU hangs anyway" below.
+The log can instead end with `[drm] device wedged, but no recovery needed`, with the card stuck until a reboot: see
+"If the GPU hangs anyway" below.
 
 Public reports trace this to a few hipBLASLt GEMM kernel families that the library picks for gfx1201:
 
@@ -314,9 +314,9 @@ hung after 36 s (387,520 products) with the same GPU status as the hangs on 7.3.
 amdgpu or MES line in the kernel log while it sat there. So the driver changes in 7.3.10 and 7.3.11 (userptr, SVM,
 TBA/TMA and MES fixes, all also in 7.4) do not remove it; the two clean runs were luck. Nor do they make it recoverable:
 when the stuck process was killed, MES did not answer `REMOVE_QUEUE` or `SUSPEND`, the driver logged "device wedged, but
-no recovery needed", yet the card stayed busy and unusable until a reboot. On Linux 7.4.0 two RX 9070 XT hung the
-same way; the headless one also stayed stuck until a reboot, while the one driving a display recovered through a full
-reset (see "Reports from others"). **The wrong results did not
+no recovery needed", yet the card stayed busy and unusable until a reboot. On Linux 7.4.0 two RX 9070 XT hung and
+wedged the same way, the one that drives a display included; that card recovered once, through a full reset set off by
+a desktop program's graphics timeout, not by the hang (see "Reports from others"). **The wrong results did not
 change either:** the stock tables still gave 5 wrong products in 0.3 s, and the patched tables none. The patch is still
 needed, for the hangs and for correct results.
 
@@ -358,11 +358,13 @@ Linux 7.3.11 and PyTorch 2.11.0+rocm7.2 unless noted (26 Dec 2026).
   2.14.1+rocm7.2), reported by Confuzedstuff
   ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8093401351)): `tools/hang_ab.py` on the stock
   tables hung with both evictors on both cards (`copyonly` after about 20,200 and 160 products, `svmfree` after about
-  2,120). The card driving a display logged a GPU hang, got a MODE1 reset and recovered; the headless card stayed
-  stuck at 100 % busy until a reboot, as the headless R9700 here did on 7.3.11 (its kernel lines were not posted, so
-  whether it logged the same per-queue reset is not known). The teardown failure itself is tracked in
-  [TheRock#10783](https://github.com/ROCm/TheRock/issues/10783). `check_wrong_results.py` on the stock tables gave wrong products, one of them NaN, and then hung; with the
-  patched tables, 0 wrong in 303,255 products and no hang. So Linux 7.4 fixes neither problem.
+  2,120). Both cards wedged through the same per-queue reset as the R9700 here (`failed to wait on hqd deactivate`,
+  `device wedged, but no recovery needed`, the same MES status codes `0x81000301` and `0x81000602`; [kernel
+  lines](https://github.com/ROCm/TheRock/issues/10783#issuecomment-8106898002)) and needed a reboot. The card that
+  drives a display recovered once, through a MODE1 reset set off by a desktop program's graphics-ring timeout, not by
+  the hang. The teardown failure is tracked in [TheRock#10783](https://github.com/ROCm/TheRock/issues/10783).
+  `check_wrong_results.py` on the stock tables gave wrong products, one of them NaN, and then hung; with the patched
+  tables, 0 wrong in 303,255 products and no hang. So Linux 7.4 fixes neither problem.
 - **`check_wrong_results.py` on an RX 9070 XT (gfx1201)**, kernel 7.3.9, PyTorch 2.14.1+rocm7.2, reported by
   Confuzedstuff ([TheRock#9279](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8062371265)): with the stock tables, 5 wrong
   results in 1.2 s, then two runs that hung the GPU with the same messages as here (reboot needed); with the patched
@@ -426,15 +428,16 @@ Linux 7.3.11 and PyTorch 2.11.0+rocm7.2 unless noted (26 Dec 2026).
 Without the patch, or with a kernel family it does not cover, a hang ends in one of two ways:
 
 - **The driver resets the card.** The log ends with `GPU mode1 reset` or `GPU reset(1) succeeded!`, as in "The
-  problem" above. The program that hung is gone and the card's memory is lost, but the next program runs normally. Seen
-  on cards that also drive a display.
+  problem" above. The program that hung is gone and the card's memory is lost, but the next program runs normally. In
+  the reports here this happened only when something else set off the full reset, such as a desktop program's
+  graphics timeout on the same card; the hang's own clean-up never did.
 - **The card stays wedged.** While the program is stuck, the kernel logs nothing. When it is stopped, MES does not take
   its queue off the GPU (`MES(0) failed to respond to msg=REMOVE_QUEUE`, then `SUSPEND`; on kernels with the proposed
   MES patches it says `rejected` instead), the driver's reset of that one queue fails (`failed to wait on hqd
   deactivate`), and it logs `[drm] device wedged, but no recovery needed`. No full reset follows: the GPU stays at
-  100 % busy and every new GPU program hangs too. Seen on cards that drive no display: the R9700 here on 7.3.9, 7.3.11
-  and AMD's development branch (amd-staging-drm-next, December 2026) with and without a proposed amdkfd fix, and an
-  RX 9070 XT on 7.4.0. Only a reboot brought them back.
+  100 % busy and every new GPU program hangs too. Seen with and without a display on the card: the R9700 here (no
+  display) on 7.3.9, 7.3.11 and AMD's development branch (amd-staging-drm-next, December 2026) with and without a
+  proposed amdkfd fix, and two RX 9070 XT on 7.4.0, one of them driving a display. Only a reboot brought them back.
 
 What helps:
 
