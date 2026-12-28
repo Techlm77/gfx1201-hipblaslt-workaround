@@ -1,8 +1,8 @@
-# Linux 7.3.x backport of the amdgpu wedge fix (v3; same change, 7.3 has no is_kq argument).
-# Upstream submission: https://lore.kernel.org/all/20261227-fix3-staging-v3-1-239931545192@proton.me/
+# Linux 7.3.x backport of the amdgpu wedge fix (v4; same change, 7.3 has no is_kq argument).
+# Upstream submission: https://lore.kernel.org/all/20261228-fix3-staging-v4-1-ae207a570009@proton.me/
 # Applies to v7.3.11 with: patch -p1 < 7.3-backport.diff
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
-index a6f95ff47..23e8c25c1 100644
+index a6f95ff47..b44fe2b3b 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
 @@ -2354,6 +2354,7 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev,
@@ -13,7 +13,7 @@ index a6f95ff47..23e8c25c1 100644
  	/* stop the drm schedulers for all compute queues */
  	amdgpu_gfx_reset_stop_compute_scheds(adev, ring);
  	/* suspend all will determine which queues are hung.
-@@ -2420,6 +2421,20 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev,
+@@ -2420,6 +2421,23 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev,
  			goto out;
  	}
  
@@ -26,8 +26,11 @@ index a6f95ff47..23e8c25c1 100644
 +		adev->mes.pipe_reset_needs_check = false;
 +		if (adev->mes.funcs->check_pipe_reset) {
 +			r = adev->mes.funcs->check_pipe_reset(&adev->mes);
-+			if (r)
++			if (r) {
++				/* leave the reset rings to the full GPU reset */
++				n_deferred = 0;
 +				goto out;
++			}
 +		}
 +	}
 +
@@ -57,7 +60,7 @@ index 977c057dc..a6ba03bb8 100644
  			      struct mes_detect_and_reset_queue_input *input);
  
 diff --git a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
-index bb9892d1b..8c4162c74 100644
+index bb9892d1b..a2573e168 100644
 --- a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
 +++ b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
 @@ -23,6 +23,7 @@
@@ -68,7 +71,7 @@ index bb9892d1b..8c4162c74 100644
  #include "amdgpu.h"
  #include "gfx_v12_0.h"
  #include "soc15_common.h"
-@@ -1095,6 +1096,35 @@ static void mes_v12_0_enable_unmapped_doorbell_handling(
+@@ -1095,6 +1096,33 @@ static void mes_v12_0_enable_unmapped_doorbell_handling(
  	WREG32_SOC15(GC, 0, regCP_UNMAPPED_DOORBELL, data);
  }
  
@@ -87,12 +90,10 @@ index bb9892d1b..8c4162c74 100644
 +	u32 status;
 +	int r;
 +
-+	/* keep GC powered and its clocks ungated while it is read */
++	/* keep GC powered while it is read */
 +	amdgpu_gfx_off_ctrl(adev, false);
-+	amdgpu_gfx_rlc_enter_safe_mode(adev, 0);
 +	r = read_poll_timeout(RREG32_NO_KIQ, status, !(status & busy),
 +			      100, adev->usec_timeout, false, reg);
-+	amdgpu_gfx_rlc_exit_safe_mode(adev, 0);
 +	amdgpu_gfx_off_ctrl(adev, true);
 +	if (r)
 +		dev_err(adev->dev,
@@ -104,7 +105,7 @@ index bb9892d1b..8c4162c74 100644
  static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
  				    struct mes_reset_queue_input *input)
  {
-@@ -1105,11 +1135,19 @@ static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
+@@ -1105,11 +1133,19 @@ static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
  		int r = mes_v12_0_reset_queue_mmio(mes, input->queue_type,
  						   input->me_id, input->pipe_id,
  						   input->queue_id, input->vmid);
@@ -129,7 +130,7 @@ index bb9892d1b..8c4162c74 100644
  	}
  
  	memset(&mes_reset_queue_pkt, 0, sizeof(mes_reset_queue_pkt));
-@@ -1218,6 +1256,7 @@ static const struct amdgpu_mes_funcs mes_v12_0_funcs = {
+@@ -1218,6 +1254,7 @@ static const struct amdgpu_mes_funcs mes_v12_0_funcs = {
  	.resume_gang = mes_v12_0_resume_gang,
  	.misc_op = mes_v12_0_misc_op,
  	.reset_hw_queue = mes_v12_0_reset_hw_queue,

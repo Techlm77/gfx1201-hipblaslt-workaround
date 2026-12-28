@@ -1,4 +1,4 @@
-From 9bb6f7e29d5cab8923aace85db52d26b7c307b49 Mon Sep 17 00:00:00 2001
+From ef86c44c1fd5c90fd21e310eac1de8f53baa2b03 Mon Sep 17 00:00:00 2001
 From: Dominic Jackson Young <dominicy77@proton.me>
 Date: Sun, 27 Dec 2026 02:34:55 +0000
 Subject: [PATCH] drm/amdgpu: escalate if shader stays busy after a compute
@@ -30,12 +30,15 @@ Have mes_v12_0_reset_hw_queue() record when a compute queue needed the
 pipe reset fallback, and add an optional check_pipe_reset callback that
 amdgpu_gfx_reset_mes_compute() calls once, after every hung queue has
 been reset. The gfx12 implementation waits up to usec_timeout for TA and
-SPI to go idle, with GFXOFF disallowed and the RLC in safe mode, reading
-GRBM_STATUS without KIQ and sleeping between reads. If the shader stays
-busy, the reset fails and the existing path escalates to a full GPU reset
-(KFD: reset_queues_mes() fails, remove_queue_mes_on_reset_option() calls
-kfd_hws_hang()). Other work on the GPU can keep TA or SPI busy as well;
-the cost is then a full reset where a queue is already stuck.
+SPI to go idle, with GFXOFF disallowed, reading GRBM_STATUS without KIQ
+and sleeping between reads. If the shader stays busy, the reset fails,
+the reset rings are left to the full reset instead of being tested and
+replayed, and the existing paths escalate to a full GPU reset (KFD:
+reset_queues_mes() fails, remove_queue_mes_on_reset_option() calls
+kfd_hws_hang(); a kernel compute ring: the ring reset fails and the job
+timeout handler resets the GPU). Other work on the GPU can keep TA or
+SPI busy as well; the cost is then a full reset where a queue is
+already stuck.
 
 Fixes: 913c0d83be57 ("drm/amdgpu/mes12: enable compute MMIO pipe reset")
 Closes: https://github.com/ROCm/TheRock/issues/10783
@@ -43,13 +46,13 @@ Cc: stable@vger.kernel.org
 Assisted-by: Claude:claude-opus-5-5 umr
 Signed-off-by: Dominic Jackson Young <dominicy77@proton.me>
 ---
- drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c | 15 ++++++++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c | 18 +++++++++
  drivers/gpu/drm/amd/amdgpu/amdgpu_mes.h |  4 ++
- drivers/gpu/drm/amd/amdgpu/mes_v12_0.c  | 51 ++++++++++++++++++++++---
- 3 files changed, 64 insertions(+), 6 deletions(-)
+ drivers/gpu/drm/amd/amdgpu/mes_v12_0.c  | 49 ++++++++++++++++++++++---
+ 3 files changed, 65 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
-index 225815e98..da5411741 100644
+index 225815e98..49ccab6c2 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_gfx.c
 @@ -2588,6 +2588,7 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev,
@@ -60,7 +63,7 @@ index 225815e98..da5411741 100644
  	/* stop the drm schedulers for all compute queues */
  	amdgpu_gfx_reset_stop_compute_scheds(adev, ring);
  	/* suspend all will determine which queues are hung.
-@@ -2665,6 +2666,20 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev,
+@@ -2665,6 +2666,23 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev,
  			goto out;
  	}
  
@@ -73,8 +76,11 @@ index 225815e98..da5411741 100644
 +		adev->mes.pipe_reset_needs_check = false;
 +		if (adev->mes.funcs->check_pipe_reset) {
 +			r = adev->mes.funcs->check_pipe_reset(&adev->mes);
-+			if (r)
++			if (r) {
++				/* leave the reset rings to the full GPU reset */
++				n_deferred = 0;
 +				goto out;
++			}
 +		}
 +	}
 +
@@ -104,7 +110,7 @@ index b29633ede..3b849c567 100644
  			      struct mes_detect_and_reset_queue_input *input);
  
 diff --git a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
-index 988e05823..34cbbe716 100644
+index 988e05823..f2f15f6d6 100644
 --- a/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
 +++ b/drivers/gpu/drm/amd/amdgpu/mes_v12_0.c
 @@ -23,6 +23,7 @@
@@ -115,7 +121,7 @@ index 988e05823..34cbbe716 100644
  #include "amdgpu.h"
  #include "gfx_v12_0.h"
  #include "soc15_common.h"
-@@ -1200,6 +1201,35 @@ static void mes_v12_0_enable_unmapped_doorbell_handling(
+@@ -1200,6 +1201,33 @@ static void mes_v12_0_enable_unmapped_doorbell_handling(
  	WREG32_SOC15(GC, 0, regCP_UNMAPPED_DOORBELL, data);
  }
  
@@ -134,12 +140,10 @@ index 988e05823..34cbbe716 100644
 +	u32 status;
 +	int r;
 +
-+	/* keep GC powered and its clocks ungated while it is read */
++	/* keep GC powered while it is read */
 +	amdgpu_gfx_off_ctrl(adev, false);
-+	amdgpu_gfx_rlc_enter_safe_mode(adev, 0);
 +	r = read_poll_timeout(RREG32_NO_KIQ, status, !(status & busy),
 +			      100, adev->usec_timeout, false, reg);
-+	amdgpu_gfx_rlc_exit_safe_mode(adev, 0);
 +	amdgpu_gfx_off_ctrl(adev, true);
 +	if (r)
 +		dev_err(adev->dev,
@@ -151,7 +155,7 @@ index 988e05823..34cbbe716 100644
  static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
  				    struct mes_reset_queue_input *input)
  {
-@@ -1211,12 +1241,20 @@ static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
+@@ -1211,12 +1239,20 @@ static int mes_v12_0_reset_hw_queue(struct amdgpu_mes *mes,
  						   input->me_id, input->pipe_id,
  						   input->queue_id, input->vmid,
  						   input->is_kq);
@@ -178,7 +182,7 @@ index 988e05823..34cbbe716 100644
  	}
  
  	memset(&mes_reset_queue_pkt, 0, sizeof(mes_reset_queue_pkt));
-@@ -1364,6 +1402,7 @@ static const struct amdgpu_mes_funcs mes_v12_0_funcs = {
+@@ -1364,6 +1400,7 @@ static const struct amdgpu_mes_funcs mes_v12_0_funcs = {
  	.resume_gang = mes_v12_0_resume_gang,
  	.misc_op = mes_v12_0_misc_op,
  	.reset_hw_queue = mes_v12_0_reset_hw_queue,
