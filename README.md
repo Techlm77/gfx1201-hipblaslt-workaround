@@ -25,7 +25,7 @@ Public reports trace this to a few hipBLASLt GEMM kernel families that the libra
 
 | Kernel family | Upstream report |
 |---|---|
-| `MT128x128x32` | [ROCm/TheRock#9279](https://github.com/ROCm/TheRock/issues/9279) |
+| `MT128x128x32` | [ROCm/rocm-libraries#18474](https://github.com/ROCm/rocm-libraries/issues/18474) (wrong results and hangs, with the reproducer; first reported in [ROCm/TheRock#9279](https://github.com/ROCm/TheRock/issues/9279), which is now about PCIe AtomicOps on Intel Rocket Lake hosts) |
 | `MT32x32x128` | [ROCm/rocm-libraries#17314](https://github.com/ROCm/rocm-libraries/issues/17314) |
 | `MT16x32x256` | [ROCm/rocm-libraries#18224](https://github.com/ROCm/rocm-libraries/issues/18224) (hangs on one multi-GPU host; its reporter now suspects one faulty card, and no wrong results have been shown) |
 
@@ -63,7 +63,7 @@ Which kernels ran for the same bf16 products (HIP kernel log, 25 Dec 2026):
 
 ### Wrong results, not only hangs
 
-On the test card here, the `MT128x128x32` kernel from TheRock#9279 also **silently returns wrong results**, and does so
+On the test card here, the `MT128x128x32` kernel ([rocm-libraries#18474](https://github.com/ROCm/rocm-libraries/issues/18474)) also **silently returns wrong results**, and does so
 long before it hangs. The same bf16 matrix product, on the same inputs, repeated and compared bit for bit
 (PyTorch 2.11.0+rocm7.2, 24 Dec 2026):
 
