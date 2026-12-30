@@ -158,6 +158,29 @@ kernel altogether, which is faster than the pause and needs no modified GPU code
 If you trained or computed something on the stock tables with one of these kernels, its results may contain such
 errors. `check_kernels.sh` (below) shows which kernels a workload uses.
 
+### ROCm 10.0: no wrong results found here
+
+With PyTorch 2.15.0+rocm10.0 (AMD's ROCm 10.0 wheels, HIP 7.15) and its **unchanged** tables, on the same R9700
+(kernel 7.3.11, 30 Dec 2026), no wrong result and no hang came up in about 20 minutes of tests (numbers in
+[What has been tested](#what-has-been-tested)):
+
+- At the default size, ROCm 10.0 no longer picks `MT128x128x32`; it runs an `MT64x64x64` kernel there.
+- At Unsloth's size it still runs `MT128x128x32`, and gave 0 wrong in 123,954 products, where the 7.2 wheel gave 5
+  wrong in its first 123 the same morning.
+- ROCm 10.0's build of that kernel has the same main loop as the 7.2 build plus seven gfx12 hazard waits
+  (`s_wait_alu depctr_vm_vsrc(0)` or `depctr_va_vdst(0)`, and `s_delay_alu`). The closest 10.0 relative of the
+  #18474 kernel is the same: its main loop only gains 46 such waits, one before every global load, some of which
+  overwrite registers a shared-memory store read one to three instructions earlier. These waits may not be the
+  reason: on 24 Dec, an `s_wait_alu` with every counter at 0 before each memory instruction in the main loop of
+  the 7.2 kernel from #18474 still gave wrong results (5 in 2,320). Why the 10.0 build is clean is not known.
+
+What this does not show: it is one card, a few sizes and short runs. The 10.0 tables still pick the three families
+(139,341, 8,163 and 3,986 entries), and Confuzedstuff reported GPU hangs with ROCm 10.2's own hipBLASLt on RX 9070 XT
+cards, with the kernel in flight not identified
+([report](https://github.com/ROCm/TheRock/issues/9279#issuecomment-7677054330)). The patched tables work with
+ROCm 10.0 too (`hipblaslt_patch.py` finds the wheel's library by itself); their speed cost there has not been
+measured.
+
 ## What this does
 
 `hipblaslt_patch.py` makes a **copy** of hipBLASLt's gfx1201 kernel-selection tables in which no entry selects a
@@ -193,7 +216,10 @@ export HIPBLASLT_TENSILE_LIBPATH=~/hipblaslt-gfx1201-patched
 `extop_gfx1201.co` files. That is how Unsloth (see the reports below) tells builds that include
 [rocm-libraries#16097](https://github.com/ROCm/rocm-libraries/pull/16097) (gfx12 register hazard waits, merged
 24 Nov 2026) from older ones. It only dates the build: it is **not** a sign that the hangs or wrong results are fixed.
-The 10.4 nightly in the table above has them; the other libraries there have none.
+The 10.4 nightly in the table above has them; the other libraries there have none. The marker says nothing about
+the matrix kernels themselves: ROCm 10.0's `extop` files have no such waits, yet its build of the `MT128x128x32`
+kernel at Unsloth's size carries 505 `s_wait_alu`, where the 7.2 build of the same kernel has none (see
+[ROCm 10.0](#rocm-100-no-wrong-results-found-here) below).
 
 Which library gets patched:
 
@@ -300,6 +326,10 @@ On one Radeon AI PRO R9700 (32 GB), Arch Linux, kernel 7.3.9, linux-firmware 202
 | Real programs: image, video, speech, transcription, LLMs | stock and patched, see [the table below](#real-programs-stock-and-patched) | on the patched tables no program ran a kernel from the three families; no hang, no GPU error |
 | Unsloth's product (see the reports below) as `dy @ w`: `--shape 512,1024,151936 --layout dgrad` | PyTorch 2.11.0+rocm7.2 | stock: 5 wrong in 54 products (0.4 s); patched: 0 in 47,324 (2 minutes); the other order and `x @ w.T`: 0 wrong on both |
 | `--preset all`: 53 sizes from public LLM, image, video, audio and training models, 5 s each | the same | 0 wrong on both, stock (914,442 products) and patched (912,632): the wrong results stay specific to some sizes |
+| ROCm 10.0 (PyTorch 2.15.0+rocm10.0 wheels, kernel 7.3.11, 30 Dec 2026): the default run (95 to 103 rows, 4096 × 5120) | stock and patched | stock picks an `MT64x64x64` kernel here, not one of the three families: 0 wrong in 1,940,310 products (5 minutes); patched: 0 in 385,866 (60 s) |
+| ROCm 10.0: Unsloth's size, `--shape 512,1024,151936 --layout dgrad` | stock | still runs `MT128x128x32`: 0 wrong in 123,954 products (5 minutes) and in 300 fresh processes; the 7.2 wheel on the same card the same morning: 5 wrong in its first 123 products (0.6 s) |
+| ROCm 10.0: five sizes from `--preset all` that run `MT128x128x32` there (FLUX.1 text input, Wan2.1-1.3B feed-forward, three Llama-3-8B training products) | stock | 0 wrong, 20 s each; the 7.2 wheel also gave 0 at these sizes, so they do not tell the two apart |
+| ROCm 10.0: `--preset all` under `check_kernels.sh` | patched | 23 different kernels, none from the hang-prone families; 0 wrong in 102,818 products |
 
 Before the patch, the same training job hung after 5 minutes to 2 hours, three times, on kernel 7.3.6.
 **Caveat:** on kernel 7.3.9 the same job has since run 9½ hours on the *stock* tables (2.5 h and 7 h) without a
@@ -320,7 +350,7 @@ a desktop program's graphics timeout, not by the hang (see "Reports from others"
 change either:** the stock tables still gave 5 wrong products in 0.3 s, and the patched tables none. The patch is still
 needed, for the hangs and for correct results.
 
-Not tested here: running the ROCm 10.0 and 10.4-nightly tables on a GPU (they are built and checked), the RX 9070,
+Not tested here: running the 10.4-nightly tables on a GPU (they are built and checked), the RX 9070,
 and long runs on ROCm 10.2 (the RX 9070 XT has a
 result from another user: see below). If you try it, please open an issue with what you ran and whether it held, so
 this list can grow.
@@ -391,6 +421,12 @@ Linux 7.3.11 and PyTorch 2.11.0+rocm7.2 unless noted (26 Dec 2026).
   results, and it still hung ([details](https://github.com/ROCm/TheRock/issues/9279#issuecomment-8043008294)).
   Their size tested here (see "What has been tested"): as `dy @ w`, the layout of an LM head's input gradient, the
   stock 7.2 library gave 5 wrong results in 0.4 s through `MT128x128x32`, and the patched tables 0 in 47,324.
+  Their follow-up ([30 Dec](https://github.com/unslothai/unsloth/pull/26586#issuecomment-8210689074)): since
+  unsloth-zoo 2026.12.14 and Unsloth Studio v0.1.943-beta, training and image generation on these cards use changed
+  tables without these kernels when PyTorch has a ROCm older than 7.14. Their llama.cpp bundle does reach
+  `MT128x128x32` (through rocBLAS, for 16-bit products such as an F16 picture encoder); they found no wrong value
+  there. With ROCm 10.0's unchanged tables, their size gave no wrong result here (see
+  [ROCm 10.0](#rocm-100-no-wrong-results-found-here)).
 
 ## Known limits
 
@@ -464,7 +500,9 @@ What helps:
   normal work), where the same kernel without it stays wedged. 10 of them were with the current version (v4),
   including runs with a monitor on the card, with the whole desktop drawn by it, and with the card passed through
   to a QEMU/KVM guest. Someone else confirmed it on RX 9070 XT cards with Linux 7.4.0, with this reproducer and with
-  a real workload ([comment](https://github.com/ROCm/TheRock/issues/10783#issuecomment-8117913371)). Until it is
+  a real workload ([comment](https://github.com/ROCm/TheRock/issues/10783#issuecomment-8117913371)), and then tested v4
+  on the same cards and replied on the list with a Tested-by
+  ([reply](https://lore.kernel.org/all/179845624951.233190.15748263176274343785@iiconfuzedstuff/)). Until it is
   merged, it means building your own kernel. Discussion in
   [ROCm/TheRock#10783](https://github.com/ROCm/TheRock/issues/10783).
 
